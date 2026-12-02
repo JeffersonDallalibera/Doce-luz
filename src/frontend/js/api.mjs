@@ -481,6 +481,18 @@ export async function createStoreOrder(payload) {
   });
 }
 
+export async function getStoreOrderPix(id) {
+  return request(`/api/store/orders/${encodeURIComponent(id)}/pix`, {
+    method: 'GET',
+    customerAuth: true,
+  });
+}
+
+export async function getAdminPix({ amount, txid, description } = {}) {
+  const qs = buildQueryString({ amount, txid: txid || undefined, description: description || undefined });
+  return request(`/api/pix${qs}`, { method: 'GET', auth: true });
+}
+
 export async function payStoreOrder(id, payload) {
   return request(`/api/store/orders/${encodeURIComponent(id)}/pay`, {
     method: 'POST',
@@ -705,6 +717,8 @@ export const api = {
   getStoreOrder,
   createStoreOrder,
   payStoreOrder,
+  getStoreOrderPix,
+  getAdminPix,
   storeForgotPassword,
   storeResetPassword,
   storeExportData,

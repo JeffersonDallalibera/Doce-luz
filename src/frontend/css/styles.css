@@ -1595,3 +1595,51 @@ dialog.modal-dialog::backdrop {
   border-left: 3px solid var(--color-income, #15803d);
   color: var(--text-primary);
 }
+
+/* Pix copia-e-cola e QR Code */
+.pix-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.pix-qr {
+  width: 220px;
+  max-width: 100%;
+  background: #fff;
+  border-radius: 8px;
+  padding: 4px;
+}
+
+.pix-qr svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.pix-copy {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.pix-payload {
+  width: 100%;
+  font-family: monospace;
+  font-size: 0.8rem;
+  word-break: break-all;
+  resize: none;
+}
+
+.pix-copy .btn {
+  min-height: 44px;
+}
+
+@media (min-width: 640px) {
+  .pix-block {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+}

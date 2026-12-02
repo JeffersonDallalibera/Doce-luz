@@ -365,3 +365,15 @@ test('[FRONTEND] Auditoria estrita ZERO EMOJIS em todos os arquivos de src/front
     );
   }
 });
+
+test('[OK] Pix: botao Copiar, QR e chamadas de API presentes no frontend', () => {
+  const views = fs.readFileSync(path.join(FRONTEND_DIR, 'js/store-views.mjs'), 'utf8');
+  assert.ok(views.includes('data-pix-copy'));
+  assert.ok(views.includes('>Copiar<'));
+  assert.ok(views.includes('navigator.clipboard'));
+  assert.ok(views.includes('data-admin-order-pix'));
+  const apiSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js/api.mjs'), 'utf8');
+  assert.ok(apiSrc.includes('getStoreOrderPix'));
+  assert.ok(apiSrc.includes('getAdminPix'));
+  assert.equal(EMOJI_REGEX.test(views), false);
+});

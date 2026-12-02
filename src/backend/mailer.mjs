@@ -1,0 +1,263 @@
+/**
+ * Servico de e-mail transacional da Loja Online Doce Luz.
+ * Modos (MAIL_MODE):
+ *  - "console" (padrao dev): registra o e-mail na fila notification_outbox e imprime resumo no console.
+ *  - "outbox": apenas registra na fila (usado em testes; um worker/provedor real fara o envio).
+ * A integracao com provedor real (SMTP/Resend/SES) sera plugada via opcao `transport`.
+ */
+
+const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+
+function money(value) {
+  return BRL.format(Number(value) || 0);
+}
+
+const PAYMENT_LABELS = {
+  PIX: 'PIX',
+  CARTAO_CREDITO: 'Cartao de Credito',
+  CARTAO_DEBITO: 'Cartao de Debito',
+  BOLETO: 'Boleto',
+};
+
+function formatItems(order) {
+  return order.items
+    .map(
+      (item) =>
+        `- ${item.quantity} x ${item.product_name} (${item.unit}) | ${money(item.unit_price)} un | ${money(item.line_total)}`
+    )
+    .join('\n');
+}
+
+export function buildNewOrderEmailForBusiness(order, customer, { publicBaseUrl } = {}) {
+  const delivery =
+    order.delivery_method === 'ENTREGA' ? `Entrega em: ${order.delivery_address}` : 'Retirada no atelie';
+  const body = [
+    `[INFO] Novo pedido recebido pela Loja Online: ${order.order_number}`,
+    '',
+    'Cliente',
+    `Nome: ${customer.name}`,
+    `E-mail: ${customer.email}`,
+    `Telefone: ${customer.phone || '-'}`,
+    '',
+    'Itens e quantidades',
+    formatItems(order),
+    '',
+    `Total do pedido: ${money(order.total_amount)}`,
+    `Forma de pagamento: ${PAYMENT_LABELS[order.payment_method] || order.payment_method}`,
+    `Status do pagamento: ${order.payment_status}`,
+    delivery,
+    order.customer_notes ? `Observacoes do cliente: ${order.customer_notes}` : null,
+    '',
+    publicBaseUrl ? `Painel: ${publicBaseUrl}/#financeiro` : null,
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+
+  return {
+    subject: `[Doce Luz] Novo pedido ${order.order_number} - ${money(order.total_amount)}`,
+    body,
+  };
+}
+
+export function buildOrderConfirmationEmailForCustomer(order, customer, { publicBaseUrl } = {}) {
+  const body = [
+    `Ola, ${customer.name}!`,
+    '',
+    `Recebemos o seu pedido ${order.order_number}. Confira o resumo:`,
+    '',
+    formatItems(order),
+    '',
+    `Total: ${money(order.total_amount)}`,
+    `Pagamento: ${PAYMENT_LABELS[order.payment_method] || order.payment_method} (${order.payment_status})`,
+    '',
+    publicBaseUrl ? `Acompanhe seus pedidos em ${publicBaseUrl}/#meus-pedidos` : null,
+    '',
+    'Obrigado por escolher a Doce Luz Velas.',
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+
+  return {
+    subject: `[Doce Luz] Recebemos seu pedido ${order.order_number}`,
+    body,
+  };
+}
+
+export function buildPaymentApprovedEmailForBusiness(order, payment) {
+  return {
+    subject: `[Doce Luz] Pagamento aprovado - ${order.order_number}`,
+    body: [
+      `[SUCESSO] Pagamento aprovado para o pedido ${order.order_number}.`,
+      `Valor: ${money(payment.amount)}`,
+      `Metodo: ${PAYMENT_LABELS[payment.method] || payment.method}`,
+      `Referencia: ${payment.provider_ref} (${payment.provider})`,
+      '',
+      'Itens para separar',
+      formatItems(order),
+    ].join('\n'),
+  };
+}
+
+const FULFILLMENT_LABELS = {
+  RECEBIDO: 'Recebido',
+  EM_PREPARO: 'Em preparo',
+  PRONTO: 'Pronto para retirada/envio',
+  ENVIADO: 'Enviado',
+  ENTREGUE: 'Entregue',
+  CANCELADO: 'Cancelado',
+};
+
+/**
+ * Transporte HTTP para o provedor Resend (https://resend.com), sem dependencias externas.
+ * @param {{ apiKey: string, from: string, fetchImpl?: typeof fetch, replyTo?: string }} options
+ */
+export function createResendTransport({ apiKey, from, replyTo = null, fetchImpl = globalThis.fetch }) {
+  if (!apiKey || !from) {
+    throw new Error('RESEND_API_KEY e MAIL_FROM sao obrigatorios para o transporte Resend.');
+  }
+  return async function resendTransport({ to, subject, text }) {
+    const response = await fetchImpl('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [to],
+        subject,
+        text,
+        ...(replyTo ? { reply_to: replyTo } : {}),
+      }),
+    });
+    if (!response.ok) {
+      let detail = '';
+      try {
+        detail = await response.text();
+      } catch {
+        detail = '';
+      }
+      throw new Error(`Resend respondeu HTTP ${response.status} ${detail.slice(0, 200)}`);
+    }
+  };
+}
+
+/**
+ * @param {{ store: object, mode?: string, notifyEmail?: string, publicBaseUrl?: string, transport?: (msg: object) => Promise<void>, logger?: { log: Function } }} options
+ */
+export function createMailer({
+  store,
+  mode = 'console',
+  notifyEmail = 'pedidos@doceluzvelas.com.br',
+  publicBaseUrl = '',
+  transport = null,
+  logger = console,
+} = {}) {
+  async function send({ to, subject, body, eventType, orderId }) {
+    const record = store.enqueueNotification({ recipient: to, subject, body, eventType, orderId });
+    try {
+      if (typeof transport === 'function') {
+        await transport({ to, subject, text: body });
+        return store.markNotification(record.id, { status: 'ENVIADO' });
+      }
+      if (mode === 'console') {
+        logger.log(`[INFO] [MAIL:${eventType}] Para: ${to} | Assunto: ${subject}`);
+      }
+      return record;
+    } catch (err) {
+      logger.log(`[ERRO] Falha ao enviar e-mail para ${to}: ${err?.message || err}`);
+      return store.markNotification(record.id, { status: 'FALHOU', error: err?.message || 'erro' });
+    }
+  }
+
+  return {
+    notifyEmail,
+    async notifyNewOrder(order, customer) {
+      const business = buildNewOrderEmailForBusiness(order, customer, { publicBaseUrl });
+      const confirmation = buildOrderConfirmationEmailForCustomer(order, customer, { publicBaseUrl });
+      await send({ to: notifyEmail, ...business, eventType: 'NOVO_PEDIDO', orderId: order.id });
+      await send({ to: customer.email, ...confirmation, eventType: 'CONFIRMACAO_PEDIDO', orderId: order.id });
+    },
+    async notifyPaymentApproved(order, payment, customer) {
+      const msg = buildPaymentApprovedEmailForBusiness(order, payment);
+      await send({ to: notifyEmail, ...msg, eventType: 'PAGAMENTO_APROVADO', orderId: order.id });
+      if (customer?.email) {
+        await send({
+          to: customer.email,
+          subject: `[Doce Luz] Pagamento confirmado - ${order.order_number}`,
+          body: `Ola, ${customer.name}! O pagamento do pedido ${order.order_number} (${money(payment.amount)}) foi confirmado. Em breve entraremos em contato sobre a ${order.delivery_method === 'ENTREGA' ? 'entrega' : 'retirada'}.`,
+          eventType: 'PAGAMENTO_CONFIRMADO',
+          orderId: order.id,
+        });
+      }
+    },
+    async notifyPasswordReset(customer, token, { ttlMinutes = 60 } = {}) {
+      const link = `${publicBaseUrl || ''}/#conta?reset=${token}`;
+      await send({
+        to: customer.email,
+        subject: '[Doce Luz] Redefinicao de senha',
+        body: [
+          `Ola, ${customer.name}!`,
+          '',
+          'Recebemos um pedido para redefinir a senha da sua conta na Loja Doce Luz.',
+          `Use o link abaixo em ate ${ttlMinutes} minutos:`,
+          link,
+          '',
+          'Se voce nao fez este pedido, ignore este e-mail. Sua senha atual continua valida.',
+        ].join('\n'),
+        eventType: 'RECUPERACAO_SENHA',
+        orderId: null,
+      });
+    },
+    async notifyOrderStatus(order, customer, status, note = null) {
+      if (!customer?.email) return;
+      await send({
+        to: customer.email,
+        subject: `[Doce Luz] Pedido ${order.order_number}: ${FULFILLMENT_LABELS[status] || status}`,
+        body: [
+          `Ola, ${customer.name}!`,
+          '',
+          `O status do seu pedido ${order.order_number} foi atualizado para: ${FULFILLMENT_LABELS[status] || status}.`,
+          note ? `Mensagem da loja: ${note}` : null,
+          '',
+          publicBaseUrl ? `Acompanhe em ${publicBaseUrl}/#pedido/${order.id}` : null,
+        ]
+          .filter((line) => line !== null)
+          .join('\n'),
+        eventType: 'STATUS_PEDIDO',
+        orderId: order.id,
+      });
+    },
+    async notifyOrderCancelled(order, customer, reason = null) {
+      await send({
+        to: notifyEmail,
+        subject: `[Doce Luz] Pedido cancelado - ${order.order_number}`,
+        body: [
+          `[ALERTA] O pedido ${order.order_number} foi cancelado e o estoque foi devolvido.`,
+          reason ? `Motivo: ${reason}` : null,
+        ]
+          .filter((line) => line !== null)
+          .join('\n'),
+        eventType: 'PEDIDO_CANCELADO',
+        orderId: order.id,
+      });
+      if (customer?.email) {
+        await send({
+          to: customer.email,
+          subject: `[Doce Luz] Pedido ${order.order_number} cancelado`,
+          body: [
+            `Ola, ${customer.name}!`,
+            '',
+            `O pedido ${order.order_number} foi cancelado.`,
+            reason ? `Motivo: ${reason}` : null,
+            'Se precisar, faca um novo pedido pela loja ou fale conosco.',
+          ]
+            .filter((line) => line !== null)
+            .join('\n'),
+          eventType: 'PEDIDO_CANCELADO_CLIENTE',
+          orderId: order.id,
+        });
+      }
+    },
+  };
+}

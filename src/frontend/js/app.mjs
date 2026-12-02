@@ -1,0 +1,2976 @@
+/**
+ * Controlador SPA Mobile-First & Web Desktop — Doce Luz
+ * Views: #vitrine, #vitrine/<slug>, #login, #painel, #financeiro, #produtos, #clientes, #catalogos
+ * Loja Online: #conta, #meus-pedidos, #pedido/<id>
+ */
+
+import {
+  api,
+  clearSession,
+  getCustomerToken,
+  getStoredAdmin,
+  getStoredCart,
+  getStoredCustomer,
+  getToken,
+  onUnauthorized,
+  setStoredCart,
+} from './api.mjs';
+import {
+  STORE_DELIVERY_METHODS,
+  STORE_PAYMENT_METHODS,
+  buildSimulatedBoletoLine,
+  buildSimulatedPixCode,
+  cartToOrderItems,
+  computeCartSummary,
+  firstName,
+  formatCardExpiryInput,
+  formatCardNumberInput,
+  formatDeliveryLabel,
+  formatOrderStatusLabel,
+  formatPaymentStatusLabel,
+  orderStatusBadgeClass,
+} from './store-helpers.mjs';
+import {
+  renderClassificationBreakdownSvg,
+  renderMonthlyComparisonSvg,
+} from './charts.mjs';
+import {
+  calcProfitMargin,
+  escapeHtml,
+  formatClassificationLabel,
+  formatCurrency,
+  formatDateBR,
+  formatPaymentMethodLabel,
+  formatPercent,
+  slugifyCatalog,
+  startOfRangeISO,
+  todayISO,
+} from './formatters.mjs';
+
+export const SUPPORTED_VIEWS = [
+  'painel',
+  'financeiro',
+  'produtos',
+  'clientes',
+  'catalogos',
+  'vitrine',
+  'login',
+  'conta',
+  'meus-pedidos',
+  'pedido',
+];
+
+export const STORE_VIEWS = new Set(['vitrine', 'conta', 'meus-pedidos', 'pedido']);
+
+const SECTION_TITLES = {
+  painel: 'Painel Executivo',
+  financeiro: 'Financeiro & Vendas',
+  produtos: 'Produtos & Estoque',
+  clientes: 'Cadastro de Clientes',
+  catalogos: 'Gestao de Catalogos',
+  vitrine: 'Vitrine Publica',
+  login: 'Acesso Administrativo',
+  conta: 'Minha Conta',
+  'meus-pedidos': 'Meus Pedidos',
+  pedido: 'Pedido e Pagamento',
+};
+
+const COST_CLASSIFICATIONS = new Set([
+  'CUSTO_VARIAVEL',
+  'CUSTO_FIXO',
+  'DESPESA_OPERACIONAL',
+]);
+
+/**
+ * Interpreta a rota hash atual de forma pura e testavel em Node.js.
+ */
+export function parseHashRoute(rawHash, isAuthenticated = false) {
+  const cleaned = String(rawHash || '')
+    .replace(/^#\/?/, '')
+    .trim();
+
+  if (!cleaned) {
+    return {
+      view: isAuthenticated ? 'painel' : 'login',
+      slug: '',
+    };
+  }
+
+  if (cleaned === 'vitrine' || cleaned.startsWith('vitrine/')) {
+    const slugPart = cleaned.slice('vitrine/'.length).trim();
+    return {
+      view: 'vitrine',
+      slug: decodeURIComponent(slugPart || ''),
+    };
+  }
+
+  if (cleaned.startsWith('pedido/')) {
+    const orderId = decodeURIComponent(cleaned.slice('pedido/'.length).split('?')[0].trim());
+    if (orderId) {
+      return { view: 'pedido', slug: orderId };
+    }
+    return { view: 'meus-pedidos', slug: '' };
+  }
+
+  const baseView = cleaned.split('/')[0].split('?')[0].toLowerCase();
+  if (baseView === 'pedido') {
+    return { view: 'meus-pedidos', slug: '' };
+  }
+  if (SUPPORTED_VIEWS.includes(baseView)) {
+    return { view: baseView, slug: '' };
+  }
+
+  return {
+    view: isAuthenticated ? 'painel' : 'login',
+    slug: '',
+  };
+}
+
+const PUBLIC_VIEWS = new Set(['vitrine', 'login', 'conta', 'meus-pedidos', 'pedido']);
+
+/**
+ * Variante normalizada de parseHashRoute: slug nulo quando ausente e flag isPublic.
+ */
+export function parseRouteHash(rawHash, isAuthenticated = false) {
+  const { view, slug } = parseHashRoute(rawHash, isAuthenticated);
+  return {
+    view,
+    slug: slug || null,
+    isPublic: PUBLIC_VIEWS.has(view),
+  };
+}
+
+function unwrapList(payload, candidateKeys = []) {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== 'object') return [];
+  const searchKeys = [
+    ...candidateKeys,
+    'items',
+    'data',
+    'entries',
+    'financialEntries',
+    'financial_entries',
+    'customers',
+    'products',
+    'catalogs',
+    'orders',
+  ];
+  for (const key of searchKeys) {
+    if (Array.isArray(payload[key])) {
+      return payload[key];
+    }
+  }
+  return [];
+}
+
+function unwrapEntity(payload, candidateKeys = []) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return payload;
+  }
+  for (const key of [...candidateKeys, 'data']) {
+    if (payload[key] && typeof payload[key] === 'object' && !Array.isArray(payload[key])) {
+      return payload[key];
+    }
+  }
+  return payload;
+}
+
+function safeHexAccent(color) {
+  if (typeof color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(color.trim())) {
+    return color.trim();
+  }
+  return '#B45309';
+}
+
+/* ==========================================================================
+   Estado Reativo Central da SPA
+   ========================================================================== */
+
+const state = {
+  admin: null,
+  currentView: 'login',
+  currentSlug: '',
+
+  dashboardFilters: {
+    from: startOfRangeISO(5),
+    to: todayISO(),
+  },
+  dashboardData: null,
+
+  financialFilters: {
+    tab: 'TODOS',
+    status: '',
+    search: '',
+    from: '',
+    to: '',
+  },
+  financialEntries: [],
+
+  productFilters: {
+    search: '',
+    category: '',
+  },
+  products: [],
+
+  customerFilters: {
+    search: '',
+    active: '',
+  },
+  customers: [],
+
+  catalogs: [],
+
+  vitrineCatalogs: [],
+  vitrineActiveCatalog: null,
+  vitrineSearch: '',
+  vitrineCart: new Map(),
+  vitrineCartSlug: '',
+
+  customer: null,
+  pendingCheckout: false,
+  storeOrders: [],
+};
+
+/* ==========================================================================
+   Utilitarios de DOM, Toast e Modal (<dialog>)
+   ========================================================================== */
+
+function qs(selector, root = document) {
+  return root.querySelector(selector);
+}
+
+function qsa(selector, root = document) {
+  return Array.from(root.querySelectorAll(selector));
+}
+
+function showToast(message, type = 'info') {
+  const region = qs('#toast-region');
+  if (!region) return;
+  const prefix = type === 'error' ? '[ERRO]' : type === 'success' ? '[OK]' : '[INFO]';
+  const toast = document.createElement('div');
+  toast.className = `toast ${type === 'error' ? 'toast-error' : type === 'success' ? 'toast-success' : ''}`;
+  toast.textContent = `${prefix} ${message}`;
+  region.appendChild(toast);
+  setTimeout(() => {
+    toast.remove();
+  }, 4200);
+}
+
+function openModal(title, bodyHtml, onMount) {
+  const dialog = qs('#app-modal');
+  const titleEl = qs('#modal-title');
+  const bodyEl = qs('#modal-body');
+  if (!dialog || !titleEl || !bodyEl) return;
+
+  titleEl.textContent = title;
+  bodyEl.innerHTML = bodyHtml;
+
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+
+  if (typeof onMount === 'function') {
+    onMount(bodyEl, dialog);
+  }
+}
+
+function closeModal() {
+  const dialog = qs('#app-modal');
+  if (dialog && dialog.open) {
+    dialog.returnValue = '';
+    dialog.close();
+  }
+}
+
+function openConfirmDeleteModal({ title, description, onConfirm }) {
+  const html = `
+    <div class="form-grid">
+      <p style="margin:0;color:var(--text-secondary);">${escapeHtml(description)}</p>
+      <div id="modal-confirm-error" class="alert-banner alert-error hidden"></div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" data-close-modal autofocus>Cancelar</button>
+        <button type="button" id="btn-confirm-danger" class="btn btn-danger-solid">Confirmar Exclusao</button>
+      </div>
+    </div>
+  `;
+
+  openModal(title, html, (container) => {
+    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+    const confirmBtn = qs('#btn-confirm-danger', container);
+    const errorBox = qs('#modal-confirm-error', container);
+
+    confirmBtn?.addEventListener('click', async () => {
+      confirmBtn.disabled = true;
+      errorBox?.classList.add('hidden');
+      try {
+        await onConfirm();
+        closeModal();
+      } catch (err) {
+        if (errorBox) {
+          errorBox.textContent = `[ERRO] ${err.message || 'Nao foi possivel concluir a operacao.'}`;
+          errorBox.classList.remove('hidden');
+        }
+        confirmBtn.disabled = false;
+      }
+    });
+  });
+}
+
+function navigateTo(hash) {
+  if (window.location.hash === hash) {
+    handleRouteChange();
+  } else {
+    window.location.hash = hash;
+  }
+}
+
+function syncShellChrome() {
+  const appRoot = qs('#app-root');
+  const sectionLabel = qs('#topbar-section-label');
+  const brandLink = qs('#topbar-brand-link');
+  const vitrineLink = qs('#topbar-vitrine-link');
+  const adminLink = qs('#topbar-admin-link');
+  const logoutBtn = qs('#btn-topbar-logout');
+  const userNameEl = qs('#sidebar-user-name');
+  const userEmailEl = qs('#sidebar-user-email');
+
+  const storeLink = qs('#topbar-store-link');
+  const storeLinkLabel = qs('#topbar-store-link-label');
+
+  const isAuth = Boolean(getToken());
+  const view = state.currentView;
+  const isStoreView = STORE_VIEWS.has(view);
+
+  if (appRoot) {
+    appRoot.classList.remove('mode-admin', 'mode-public', 'mode-auth');
+    if (isStoreView) {
+      appRoot.classList.add('mode-public');
+    } else if (view === 'login' || !isAuth) {
+      appRoot.classList.add('mode-auth');
+    } else {
+      appRoot.classList.add('mode-admin');
+    }
+  }
+
+  if (sectionLabel) {
+    sectionLabel.textContent = SECTION_TITLES[view] || 'Gestao';
+  }
+
+  if (brandLink) {
+    brandLink.setAttribute('href', isStoreView ? '#vitrine' : isAuth ? '#painel' : '#login');
+  }
+
+  if (vitrineLink) {
+    vitrineLink.classList.toggle('hidden', view === 'vitrine');
+  }
+
+  if (storeLink) {
+    storeLink.classList.toggle('hidden', !isStoreView);
+    const customer = state.customer || getStoredCustomer();
+    const hasCustomer = Boolean(getCustomerToken() && customer);
+    storeLink.setAttribute('href', hasCustomer ? '#meus-pedidos' : '#conta');
+    if (storeLinkLabel) {
+      storeLinkLabel.textContent = hasCustomer
+        ? `Ola, ${firstName(customer.name) || 'Cliente'}`
+        : 'Entrar';
+    }
+  }
+
+  if (adminLink) {
+    if (view === 'vitrine') {
+      adminLink.classList.remove('hidden');
+      adminLink.textContent = isAuth ? 'Voltar ao Painel' : 'Acesso Administrativo';
+      adminLink.setAttribute('href', isAuth ? '#painel' : '#login');
+    } else {
+      adminLink.classList.add('hidden');
+    }
+  }
+
+  if (logoutBtn) {
+    logoutBtn.classList.toggle('hidden', !isAuth || isStoreView || view === 'login');
+  }
+
+  if (state.admin) {
+    if (userNameEl) userNameEl.textContent = state.admin.name || 'Administrador';
+    if (userEmailEl) userEmailEl.textContent = state.admin.email || '';
+  }
+
+  qsa('[data-nav]').forEach((el) => {
+    const target = el.getAttribute('data-nav');
+    el.classList.toggle('active', target === view);
+    if (target === view) {
+      el.setAttribute('aria-current', 'page');
+    } else {
+      el.removeAttribute('aria-current');
+    }
+  });
+}
+
+/* ==========================================================================
+   1. Vitrine Publica Mobile-First (#vitrine e #vitrine/<slug>)
+   ========================================================================== */
+
+function normalizePublicCatalogDetail(raw, fallbackSlug) {
+  const root = unwrapEntity(raw, ['catalog']) || {};
+  const rawItems = Array.isArray(raw?.items)
+    ? raw.items
+    : Array.isArray(root?.items)
+      ? root.items
+      : [];
+
+  const items = rawItems.map((item, idx) => {
+    const prod = item.product || {};
+    const productId = String(item.product_id || item.id || prod.id || `item-${idx}`);
+    const salePrice = Number(item.sale_price ?? prod.sale_price ?? 0);
+    const customPrice =
+      item.custom_price !== null && item.custom_price !== undefined
+        ? Number(item.custom_price)
+        : null;
+    const finalPrice = Number(
+      item.final_price ?? item.price ?? (customPrice !== null ? customPrice : salePrice),
+    );
+
+    return {
+      product_id: productId,
+      sku: item.sku || prod.sku || '',
+      name: item.name || item.product_name || prod.name || 'Produto Doce Luz',
+      description: item.description ?? prod.description ?? '',
+      category: item.category || prod.category || 'Artesanal',
+      unit: item.unit || prod.unit || 'UN',
+      sale_price: salePrice,
+      custom_price: customPrice,
+      final_price: Number.isFinite(finalPrice) ? finalPrice : 0,
+      featured: Boolean(item.featured),
+    };
+  });
+
+  return {
+    id: root.id || '',
+    slug: root.slug || fallbackSlug || '',
+    title: root.title || 'Catalogo Doce Luz',
+    description: root.description || 'Selecao especial de produtos artesanais Doce Luz.',
+    theme_accent: safeHexAccent(root.theme_accent),
+    valid_until: root.valid_until || null,
+    items,
+  };
+}
+
+async function renderVitrineView(slug) {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  main.innerHTML = `<div class="card"><p>[INFO] Carregando vitrine publica de catalogos...</p></div>`;
+
+  try {
+    const catalogsRes = await api.getPublicCatalogs();
+    state.vitrineCatalogs = unwrapList(catalogsRes, ['catalogs']);
+
+    if (state.vitrineCatalogs.length === 0) {
+      const isAuth = Boolean(getToken());
+      main.innerHTML = `
+        <section class="vitrine-hero">
+          <h1>Vitrine Doce Luz</h1>
+          <p>Nossos catalogos sazonais estao sendo atualizados no momento.</p>
+        </section>
+        <div class="empty-state">
+          <p><strong>[INFO] Nenhum catalogo publicado disponivel agora.</strong></p>
+          <p>Volte em breve ou acesse a area administrativa para publicar um catalogo.</p>
+          <div style="margin-top:1rem;">
+            <a href="${isAuth ? '#catalogos' : '#login'}" class="btn btn-primary">
+              ${isAuth ? 'Gerenciar Catalogos' : 'Acesso Administrativo'}
+            </a>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const activeSlug =
+      slug ||
+      (state.vitrineActiveCatalog?.slug &&
+      state.vitrineCatalogs.some((c) => c.slug === state.vitrineActiveCatalog.slug)
+        ? state.vitrineActiveCatalog.slug
+        : state.vitrineCatalogs[0].slug);
+
+    const detailRes = await api.getPublicCatalogBySlug(activeSlug);
+    state.vitrineActiveCatalog = normalizePublicCatalogDetail(detailRes, activeSlug);
+    restoreCartForCatalog(state.vitrineActiveCatalog.slug);
+    paintVitrineContent();
+
+    if (state.pendingCheckout && getCustomerToken() && state.vitrineCart.size > 0) {
+      state.pendingCheckout = false;
+      openCheckoutModal(state.vitrineActiveCatalog);
+    }
+  } catch (err) {
+    main.innerHTML = `
+      <div class="alert-banner alert-error">
+        [ERRO] Nao foi possivel carregar o catalogo solicitado: ${escapeHtml(err.message)}
+      </div>
+      <div style="display:flex;gap:0.6rem;flex-wrap:wrap;">
+        <a href="#vitrine" class="btn btn-secondary">Ver Todos os Catalogos</a>
+        <a href="#login" class="btn btn-outline">Acesso Administrativo</a>
+      </div>
+    `;
+  }
+}
+
+/**
+ * O carrinho da Loja Online pertence a um unico catalogo por vez (pedido referencia catalog_slug).
+ */
+function restoreCartForCatalog(slug) {
+  if (state.vitrineCartSlug === slug) return;
+  const stored = getStoredCart();
+  state.vitrineCart = new Map();
+  if (stored && stored.catalogSlug === slug) {
+    for (const [productId, qty] of Object.entries(stored.items)) {
+      const n = Number(qty);
+      if (Number.isFinite(n) && n > 0) state.vitrineCart.set(productId, n);
+    }
+  }
+  state.vitrineCartSlug = slug;
+}
+
+function persistCart() {
+  setStoredCart({
+    catalogSlug: state.vitrineCartSlug,
+    items: Object.fromEntries(state.vitrineCart.entries()),
+  });
+}
+
+function paintVitrineContent() {
+  const main = qs('#main-view');
+  const cat = state.vitrineActiveCatalog;
+  if (!main || !cat) return;
+
+  const searchTerm = state.vitrineSearch.trim().toLowerCase();
+  const filteredItems = cat.items.filter((item) => {
+    if (!searchTerm) return true;
+    return (
+      item.name.toLowerCase().includes(searchTerm) ||
+      item.category.toLowerCase().includes(searchTerm) ||
+      (item.description || '').toLowerCase().includes(searchTerm)
+    );
+  });
+
+  const { count: cartCount, total: cartTotal } = computeCartSummary(cat.items, state.vitrineCart);
+
+  const pillsHtml = state.vitrineCatalogs
+    .map((c) => {
+      const isActive = c.slug === cat.slug;
+      const count = c.item_count ?? c.items_count ?? c.product_count ?? '';
+      const countText = count !== '' ? ` (${count})` : '';
+      return `
+        <a href="#vitrine/${encodeURIComponent(c.slug)}" class="tab-chip ${isActive ? 'active' : ''}">
+          ${escapeHtml(c.title)}${escapeHtml(countText)}
+        </a>
+      `;
+    })
+    .join('');
+
+  const productsHtml =
+    filteredItems.length === 0
+      ? `<div class="empty-state"><p>Nenhum produto encontrado neste catalogo para a busca informada.</p></div>`
+      : `<div class="vitrine-grid">
+          ${filteredItems
+            .map((item) => {
+              const qty = state.vitrineCart.get(item.product_id) || 0;
+              const hasPromo =
+                item.custom_price !== null &&
+                item.sale_price > 0 &&
+                item.custom_price < item.sale_price;
+              return `
+                <article class="vitrine-product-card ${item.featured ? 'is-featured' : ''}">
+                  <div>
+                    <div class="item-card-top" style="margin-bottom:0.4rem;">
+                      <span class="badge badge-neutral">${escapeHtml(item.category)}</span>
+                      ${item.featured ? '<span class="badge badge-warning">[DESTAQUE]</span>' : ''}
+                    </div>
+                    <h2 class="item-card-title" style="font-size:1.08rem;">${escapeHtml(item.name)}</h2>
+                    ${
+                      item.description
+                        ? `<p style="margin:0.35rem 0 0;font-size:0.86rem;color:var(--text-secondary);">${escapeHtml(item.description)}</p>`
+                        : ''
+                    }
+                  </div>
+
+                  <div style="border-top:1px solid var(--border-color);padding-top:0.75rem;display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;">
+                    <div>
+                      ${
+                        hasPromo
+                          ? `<div style="font-size:0.78rem;color:var(--text-muted);text-decoration:line-through;">${escapeHtml(formatCurrency(item.sale_price))}</div>`
+                          : ''
+                      }
+                      <div class="vitrine-price">${escapeHtml(formatCurrency(item.final_price))}</div>
+                      <div style="font-size:0.76rem;color:var(--text-muted);">por ${escapeHtml(item.unit)}</div>
+                    </div>
+
+                    <div class="qty-stepper">
+                      <button type="button" class="icon-btn" data-vitrine-dec="${escapeHtml(item.product_id)}" aria-label="Diminuir quantidade de ${escapeHtml(item.name)}">-</button>
+                      <span>${qty}</span>
+                      <button type="button" class="icon-btn" data-vitrine-inc="${escapeHtml(item.product_id)}" aria-label="Adicionar ${escapeHtml(item.name)}">+</button>
+                    </div>
+                  </div>
+                </article>
+              `;
+            })
+            .join('')}
+        </div>`;
+
+  const isAuth = Boolean(getToken());
+
+  main.innerHTML = `
+    <div style="--catalog-accent: ${escapeHtml(cat.theme_accent)};">
+      ${state.vitrineCatalogs.length > 1 ? `<nav class="vitrine-catalog-pills" aria-label="Catalogos Publicados">${pillsHtml}</nav>` : ''}
+
+      <section class="vitrine-hero">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
+          <span class="badge badge-warning">[CATALOGO OFICIAL DOCE LUZ]</span>
+          ${
+            cat.valid_until
+              ? `<span style="font-size:0.82rem;font-weight:600;color:var(--text-secondary);">Valido ate ${escapeHtml(formatDateBR(cat.valid_until))}</span>`
+              : ''
+          }
+        </div>
+        <h1 style="margin-top:0.5rem;">${escapeHtml(cat.title)}</h1>
+        <p style="margin:0;color:var(--text-secondary);">${escapeHtml(cat.description)}</p>
+      </section>
+
+      <div class="card" style="margin-bottom:1rem;">
+        <label for="vitrine-search-input">Buscar item no catalogo</label>
+        <input type="search" id="vitrine-search-input" placeholder="Digite nome, aroma ou categoria..." value="${escapeHtml(state.vitrineSearch)}">
+      </div>
+
+      ${productsHtml}
+
+      ${
+        cartCount > 0
+          ? `
+        <div class="vitrine-cart-bar">
+          <div>
+            <strong>${cartCount} item(ns) no carrinho</strong>
+            <div style="font-size:0.85rem;opacity:0.9;">Total: ${escapeHtml(formatCurrency(cartTotal))}</div>
+          </div>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <button type="button" id="btn-vitrine-clear" class="btn btn-secondary btn-sm">Limpar</button>
+            <button type="button" id="btn-vitrine-summary" class="btn btn-ghost btn-sm cart-bar-ghost">Resumo</button>
+            <button type="button" id="btn-vitrine-checkout" class="btn btn-primary btn-sm">Finalizar Pedido</button>
+          </div>
+        </div>
+      `
+          : ''
+      }
+
+      <footer style="margin-top:2rem;padding:1rem 0;border-top:1px solid var(--border-color);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;font-size:0.84rem;color:var(--text-muted);">
+        <span>Doce Luz - Catalogo Digital Mobile-First</span>
+        <a href="${isAuth ? '#painel' : '#login'}">${isAuth ? 'Painel Administrativo' : 'Acesso Administrativo'}</a>
+      </footer>
+    </div>
+  `;
+
+  const searchInput = qs('#vitrine-search-input', main);
+  searchInput?.addEventListener('input', (e) => {
+    state.vitrineSearch = e.target.value;
+    const pos = e.target.selectionStart;
+    paintVitrineContent();
+    const nextInput = qs('#vitrine-search-input', main);
+    if (nextInput) {
+      nextInput.focus();
+      if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
+    }
+  });
+
+  qsa('[data-vitrine-inc]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-vitrine-inc');
+      state.vitrineCart.set(id, (state.vitrineCart.get(id) || 0) + 1);
+      persistCart();
+      paintVitrineContent();
+    });
+  });
+
+  qsa('[data-vitrine-dec]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-vitrine-dec');
+      const current = state.vitrineCart.get(id) || 0;
+      if (current <= 1) {
+        state.vitrineCart.delete(id);
+      } else {
+        state.vitrineCart.set(id, current - 1);
+      }
+      persistCart();
+      paintVitrineContent();
+    });
+  });
+
+  qs('#btn-vitrine-clear', main)?.addEventListener('click', () => {
+    state.vitrineCart.clear();
+    persistCart();
+    paintVitrineContent();
+  });
+
+  qs('#btn-vitrine-summary', main)?.addEventListener('click', () => {
+    openVitrineSummaryModal(cat);
+  });
+
+  qs('#btn-vitrine-checkout', main)?.addEventListener('click', () => {
+    if (!getCustomerToken()) {
+      state.pendingCheckout = true;
+      showToast('Entre ou crie sua conta para finalizar o pedido.', 'info');
+      navigateTo('#conta');
+      return;
+    }
+    openCheckoutModal(cat);
+  });
+}
+
+function openVitrineSummaryModal(catalog) {
+  const lines = [`[PEDIDO VITRINE DOCE LUZ]`, `Catalogo: ${catalog.title}`, ''];
+  let total = 0;
+
+  for (const item of catalog.items) {
+    const qty = state.vitrineCart.get(item.product_id) || 0;
+    if (qty > 0) {
+      const sub = qty * item.final_price;
+      total += sub;
+      lines.push(
+        `- ${qty}x ${item.name} (${item.unit}) @ ${formatCurrency(item.final_price)} = ${formatCurrency(sub)}`,
+      );
+    }
+  }
+
+  lines.push('', `Total Estimado: ${formatCurrency(total)}`);
+  const summaryText = lines.join('\n');
+
+  const html = `
+    <div class="form-grid">
+      <p style="margin:0;font-size:0.9rem;color:var(--text-secondary);">
+        Copie o resumo abaixo para enviar no atendimento da Doce Luz:
+      </p>
+      <textarea id="vitrine-summary-textarea" readonly rows="8">${escapeHtml(summaryText)}</textarea>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" data-close-modal>Fechar</button>
+        <button type="button" id="btn-copy-summary" class="btn btn-primary" autofocus>Copiar Resumo para Atendimento</button>
+      </div>
+    </div>
+  `;
+
+  openModal('Resumo do Carrinho', html, (container) => {
+    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+    qs('#btn-copy-summary', container)?.addEventListener('click', async () => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(summaryText);
+        } else {
+          const ta = qs('#vitrine-summary-textarea', container);
+          ta?.select();
+          document.execCommand('copy');
+        }
+        showToast('Resumo copiado para a area de transferencia!', 'success');
+      } catch {
+        showToast('Selecione o texto acima para copiar manualmente.', 'info');
+      }
+    });
+  });
+}
+
+/* ==========================================================================
+   2. Tela de Login Administrativo (#login)
+   ========================================================================== */
+
+function renderLoginView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  main.innerHTML = `
+    <div class="auth-wrapper">
+      <div class="auth-card">
+        <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1rem;">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+          </div>
+          <div>
+            <h1 style="margin:0;font-size:1.25rem;">Acesso Administrativo</h1>
+            <p style="margin:0;font-size:0.85rem;color:var(--text-muted);">Gestao Financeira, Estoque e Catalogos Doce Luz</p>
+          </div>
+        </div>
+
+        <div id="login-error-banner" class="alert-banner alert-error hidden"></div>
+
+        <form id="login-form" class="form-grid" novalidate>
+          <div>
+            <label for="login-email">E-mail Administrativo</label>
+            <input type="email" id="login-email" name="email" autocomplete="username" required placeholder="admin@doceluz.com.br">
+          </div>
+          <div>
+            <label for="login-password">Senha</label>
+            <input type="password" id="login-password" name="password" autocomplete="current-password" required placeholder="Digite sua senha">
+          </div>
+          <button type="submit" id="btn-login-submit" class="btn btn-primary btn-block">
+            Entrar no Painel
+          </button>
+        </form>
+
+        <div class="credential-hint">
+          <div style="font-weight:700;margin-bottom:0.25rem;">[INFO] Credenciais padrao de homologacao:</div>
+          <div>E-mail: <code>admin@doceluz.com.br</code></div>
+          <div>Senha: <code>DoceLuz@2026!Admin</code></div>
+          <button type="button" id="btn-fill-demo" class="btn btn-secondary btn-sm btn-block" style="margin-top:0.6rem;">
+            Preencher Credenciais de Homologacao
+          </button>
+        </div>
+
+        <div style="margin-top:1.1rem;padding-top:1rem;border-top:1px solid var(--border-color);text-align:center;">
+          <a href="#vitrine" class="btn btn-outline btn-block">
+            Abrir Vitrine Publica de Catalogos
+          </a>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const emailInput = qs('#login-email', main);
+  const passInput = qs('#login-password', main);
+  const errorBanner = qs('#login-error-banner', main);
+  const submitBtn = qs('#btn-login-submit', main);
+
+  qs('#btn-fill-demo', main)?.addEventListener('click', () => {
+    if (emailInput) emailInput.value = 'admin@doceluz.com.br';
+    if (passInput) passInput.value = 'DoceLuz@2026!Admin';
+    errorBanner?.classList.add('hidden');
+  });
+
+  qs('#login-form', main)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = emailInput?.value.trim() || '';
+    const password = passInput?.value || '';
+
+    if (!email || !password) {
+      if (errorBanner) {
+        errorBanner.textContent = '[ALERTA] Informe o e-mail e a senha administrativa.';
+        errorBanner.classList.remove('hidden');
+      }
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Autenticando...';
+    errorBanner?.classList.add('hidden');
+
+    try {
+      const res = await api.login({ email, password });
+      state.admin = res?.admin || getStoredAdmin() || { name: 'Administrador', email };
+      showToast(`Bem-vindo(a), ${state.admin.name}!`, 'success');
+      navigateTo('#painel');
+    } catch (err) {
+      const prefix = err.status === 429 ? '[ALERTA] Limite de tentativas atingido:' : '[ERRO]';
+      if (errorBanner) {
+        errorBanner.textContent = `${prefix} ${err.message}`;
+        errorBanner.classList.remove('hidden');
+      }
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Entrar no Painel';
+    }
+  });
+}
+
+/* ==========================================================================
+   3. Painel Executivo (#painel)
+   ========================================================================== */
+
+async function renderDashboardView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  main.innerHTML = `<div class="card"><p>[INFO] Carregando indicadores executivos...</p></div>`;
+
+  try {
+    const data = await api.getDashboard(state.dashboardFilters);
+    state.dashboardData = data || {};
+    paintDashboard();
+  } catch (err) {
+    main.innerHTML = `<div class="alert-banner alert-error">[ERRO] Falha ao carregar o painel: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function paintDashboard() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  const d = state.dashboardData || {};
+  const kpis = d.kpis || {};
+  const seriesMensal = Array.isArray(d.seriesMensal) ? d.seriesMensal : [];
+  const porClassificacao = Array.isArray(d.porClassificacao) ? d.porClassificacao : [];
+  const estoqueBaixo = Array.isArray(d.estoqueBaixo) ? d.estoqueBaixo : [];
+  const ultimosLancamentos = Array.isArray(d.ultimosLancamentos) ? d.ultimosLancamentos : [];
+
+  const saldoVal = Number(kpis.saldoLiquido || 0);
+  const saldoClass = saldoVal >= 0 ? 'text-income' : 'text-expense';
+
+  const lowStockHtml =
+    estoqueBaixo.length === 0
+      ? `<div class="empty-state" style="padding:1.25rem;"><p style="margin:0;">[OK] Todos os produtos ativos estao acima do estoque minimo.</p></div>`
+      : `<div style="display:flex;flex-direction:column;gap:0.55rem;">
+          ${estoqueBaixo
+            .map(
+              (prod) => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;padding:0.65rem 0.75rem;background:var(--bg-warning);border:1px solid var(--border-warning);border-radius:var(--radius-sm);">
+                <div>
+                  <strong style="font-size:0.9rem;">${escapeHtml(prod.name)}</strong>
+                  <div style="font-size:0.78rem;color:var(--text-secondary);">SKU: ${escapeHtml(prod.sku || '-')} | Min: ${escapeHtml(String(prod.min_stock_qty ?? 0))} ${escapeHtml(prod.unit || 'UN')}</div>
+                </div>
+                <span class="badge badge-warning">[ESTOQUE: ${escapeHtml(String(prod.stock_qty ?? 0))}]</span>
+              </div>
+            `,
+            )
+            .join('')}
+        </div>`;
+
+  const recentCardsHtml =
+    ultimosLancamentos.length === 0
+      ? `<div class="empty-state" style="padding:1.25rem;"><p style="margin:0;">Nenhum lancamento recente no periodo.</p></div>`
+      : `
+        <div class="mobile-cards-list">
+          ${ultimosLancamentos
+            .map((entry) => {
+              const isIn = entry.entry_type === 'ENTRADA';
+              return `
+                <div class="item-card">
+                  <div class="item-card-top">
+                    <div>
+                      <div class="item-card-title">${escapeHtml(entry.description)}</div>
+                      <div class="item-card-sub">${escapeHtml(formatDateBR(entry.competence_date))} • ${escapeHtml(formatClassificationLabel(entry.classification))}</div>
+                    </div>
+                    <span class="${isIn ? 'text-income' : 'text-expense'}">${isIn ? '+' : '-'} ${escapeHtml(formatCurrency(entry.amount))}</span>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+        <div class="desktop-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Data</th>
+                <th>Descricao</th>
+                <th>Classificacao</th>
+                <th>Status</th>
+                <th class="text-right">Valor</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${ultimosLancamentos
+                .map((entry) => {
+                  const isIn = entry.entry_type === 'ENTRADA';
+                  const statusBadge =
+                    entry.status === 'PAGO'
+                      ? 'badge-income'
+                      : entry.status === 'PENDENTE'
+                        ? 'badge-warning'
+                        : 'badge-neutral';
+                  return `
+                    <tr>
+                      <td>${escapeHtml(formatDateBR(entry.competence_date))}</td>
+                      <td><strong>${escapeHtml(entry.description)}</strong></td>
+                      <td>${escapeHtml(formatClassificationLabel(entry.classification))}</td>
+                      <td><span class="badge ${statusBadge}">[${escapeHtml(entry.status || 'PAGO')}]</span></td>
+                      <td class="text-right ${isIn ? 'text-income' : 'text-expense'}">${isIn ? '+' : '-'} ${escapeHtml(formatCurrency(entry.amount))}</td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+
+  main.innerHTML = `
+    <div class="page-header">
+      <div class="page-title-group">
+        <h1>Painel Executivo</h1>
+        <p>Visao consolidada de faturamento, custos, fluxo de caixa e operacao Doce Luz.</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" id="dash-btn-quick-order" class="btn btn-primary">+ Nova Venda</button>
+        <button type="button" id="dash-btn-quick-entry" class="btn btn-outline">+ Novo Lancamento</button>
+      </div>
+    </div>
+
+    <form id="dashboard-filter-form" class="filter-bar">
+      <div>
+        <label for="dash-from">Data Inicial</label>
+        <input type="date" id="dash-from" value="${escapeHtml(state.dashboardFilters.from)}">
+      </div>
+      <div>
+        <label for="dash-to">Data Final</label>
+        <input type="date" id="dash-to" value="${escapeHtml(state.dashboardFilters.to)}">
+      </div>
+      <div>
+        <button type="submit" class="btn btn-secondary btn-block">Filtrar Periodo</button>
+      </div>
+      <div>
+        <button type="button" id="dash-btn-clear-dates" class="btn btn-ghost btn-block">Todo o Historico</button>
+      </div>
+    </form>
+
+    <section class="kpi-grid" aria-label="Indicadores Principais">
+      <article class="kpi-card kpi-income">
+        <span class="kpi-label">Faturamento Bruto</span>
+        <strong class="kpi-value">${escapeHtml(formatCurrency(kpis.faturamentoBruto))}</strong>
+        <span class="kpi-meta">Vendas e receitas operacionais</span>
+      </article>
+
+      <article class="kpi-card kpi-expense">
+        <span class="kpi-label">Custos Totais</span>
+        <strong class="kpi-value">${escapeHtml(formatCurrency(kpis.custosTotais))}</strong>
+        <span class="kpi-meta">Custos fixos, variaveis e despesas</span>
+      </article>
+
+      <article class="kpi-card kpi-income">
+        <span class="kpi-label">Total Entradas Pagas</span>
+        <strong class="kpi-value text-income">${escapeHtml(formatCurrency(kpis.totalEntradas))}</strong>
+        <span class="kpi-meta">Caixa efetivamente recebido</span>
+      </article>
+
+      <article class="kpi-card kpi-expense">
+        <span class="kpi-label">Total Saidas Pagas</span>
+        <strong class="kpi-value text-expense">${escapeHtml(formatCurrency(kpis.totalSaidas))}</strong>
+        <span class="kpi-meta">Desembolsos liquidados</span>
+      </article>
+
+      <article class="kpi-card">
+        <span class="kpi-label">Saldo Liquido</span>
+        <strong class="kpi-value ${saldoClass}">${escapeHtml(formatCurrency(saldoVal))}</strong>
+        <span class="kpi-meta">Entradas pagas menos saidas pagas</span>
+      </article>
+
+      <article class="kpi-card">
+        <span class="kpi-label">Margem Liquida</span>
+        <strong class="kpi-value">${escapeHtml(formatPercent(kpis.margemLiquidaPct))}</strong>
+        <span class="kpi-meta">Rentabilidade no periodo</span>
+      </article>
+
+      <article class="kpi-card kpi-warning">
+        <span class="kpi-label">Pendencias (Receber / Pagar)</span>
+        <strong class="kpi-value" style="font-size:1.08rem;">
+          +${escapeHtml(formatCurrency(kpis.entradasPendentes))} / -${escapeHtml(formatCurrency(kpis.saidasPendentes))}
+        </strong>
+        <span class="kpi-meta">Titulos em aberto</span>
+      </article>
+
+      <article class="kpi-card">
+        <span class="kpi-label">Ticket Medio &amp; Operacao</span>
+        <strong class="kpi-value">${escapeHtml(formatCurrency(kpis.ticketMedio))}</strong>
+        <span class="kpi-meta">${escapeHtml(String(kpis.clientesAtivos ?? 0))} clientes ativos • ${escapeHtml(String(kpis.produtosEstoqueBaixo ?? estoqueBaixo.length))} alertas estoque</span>
+      </article>
+    </section>
+
+    <section class="charts-grid">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Evolucao Mensal (Entradas vs Saidas)</h2>
+        </div>
+        <div class="chart-container">
+          ${renderMonthlyComparisonSvg(seriesMensal)}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Composicao por Classificacao</h2>
+        </div>
+        <div class="chart-container">
+          ${renderClassificationBreakdownSvg(porClassificacao)}
+        </div>
+      </div>
+    </section>
+
+    <section class="dashboard-bottom-grid">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Alertas de Estoque Baixo</h2>
+          <a href="#produtos" class="btn btn-ghost btn-sm">Ver Produtos</a>
+        </div>
+        ${lowStockHtml}
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Ultimos Lancamentos</h2>
+          <a href="#financeiro" class="btn btn-ghost btn-sm">Ver Todos</a>
+        </div>
+        ${recentCardsHtml}
+      </div>
+    </section>
+  `;
+
+  qs('#dashboard-filter-form', main)?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    state.dashboardFilters.from = qs('#dash-from', main)?.value || '';
+    state.dashboardFilters.to = qs('#dash-to', main)?.value || '';
+    renderDashboardView();
+  });
+
+  qs('#dash-btn-clear-dates', main)?.addEventListener('click', () => {
+    state.dashboardFilters.from = '';
+    state.dashboardFilters.to = '';
+    renderDashboardView();
+  });
+
+  qs('#dash-btn-quick-order', main)?.addEventListener('click', () => {
+    openQuickOrderModal(() => renderDashboardView());
+  });
+
+  qs('#dash-btn-quick-entry', main)?.addEventListener('click', () => {
+    openFinancialEntryModal(null, () => renderDashboardView());
+  });
+}
+
+/* ==========================================================================
+   4. Controle Financeiro e Vendas Rapidas (#financeiro)
+   ========================================================================== */
+
+async function renderFinancialView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  main.innerHTML = `<div class="card"><p>[INFO] Carregando lancamentos financeiros...</p></div>`;
+
+  try {
+    const apiFilters = {};
+    if (state.financialFilters.status) apiFilters.status = state.financialFilters.status;
+    if (state.financialFilters.from) apiFilters.from = state.financialFilters.from;
+    if (state.financialFilters.to) apiFilters.to = state.financialFilters.to;
+    if (state.financialFilters.search) apiFilters.search = state.financialFilters.search;
+
+    if (state.financialFilters.tab === 'ENTRADA' || state.financialFilters.tab === 'SAIDA') {
+      apiFilters.type = state.financialFilters.tab;
+    } else if (state.financialFilters.tab === 'FATURAMENTO') {
+      apiFilters.classification = 'FATURAMENTO';
+    }
+
+    const [entriesRes, customersRes] = await Promise.all([
+      api.getFinancialEntries(apiFilters),
+      api.getCustomers().catch(() => []),
+    ]);
+
+    state.financialEntries = unwrapList(entriesRes, ['entries', 'financialEntries']);
+    state.customers = unwrapList(customersRes, ['customers']);
+    paintFinancialView();
+  } catch (err) {
+    main.innerHTML = `<div class="alert-banner alert-error">[ERRO] Falha ao carregar financeiro: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function getFilteredFinancialEntries() {
+  const tab = state.financialFilters.tab;
+  const search = state.financialFilters.search.trim().toLowerCase();
+
+  return state.financialEntries.filter((entry) => {
+    if (tab === 'ENTRADA' && entry.entry_type !== 'ENTRADA') return false;
+    if (tab === 'SAIDA' && entry.entry_type !== 'SAIDA') return false;
+    if (tab === 'FATURAMENTO' && entry.classification !== 'FATURAMENTO') return false;
+    if (tab === 'CUSTOS' && !COST_CLASSIFICATIONS.has(entry.classification)) return false;
+
+    if (state.financialFilters.status && entry.status !== state.financialFilters.status) {
+      return false;
+    }
+
+    if (search) {
+      const hay = `${entry.description || ''} ${entry.notes || ''} ${entry.classification || ''}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+
+    return true;
+  });
+}
+
+function paintFinancialView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  const entries = getFilteredFinancialEntries();
+  const customersMap = new Map(state.customers.map((c) => [c.id, c.name]));
+
+  let sumEntradas = 0;
+  let sumSaidas = 0;
+  let sumPendentes = 0;
+
+  for (const e of entries) {
+    const val = Number(e.amount || 0);
+    if (e.status === 'PAGO') {
+      if (e.entry_type === 'ENTRADA') sumEntradas += val;
+      if (e.entry_type === 'SAIDA') sumSaidas += val;
+    } else if (e.status === 'PENDENTE') {
+      sumPendentes += val;
+    }
+  }
+
+  const saldoFiltro = sumEntradas - sumSaidas;
+  const tabs = [
+    { id: 'TODOS', label: 'Todos' },
+    { id: 'ENTRADA', label: 'Entradas' },
+    { id: 'SAIDA', label: 'Saidas' },
+    { id: 'FATURAMENTO', label: 'Faturamento' },
+    { id: 'CUSTOS', label: 'Custos & Despesas' },
+  ];
+
+  const listMarkup =
+    entries.length === 0
+      ? `<div class="empty-state"><p>Nenhum lancamento encontrado para os filtros atuais.</p></div>`
+      : `
+      <div class="mobile-cards-list">
+        ${entries
+          .map((item) => {
+            const isIn = item.entry_type === 'ENTRADA';
+            const statusClass =
+              item.status === 'PAGO'
+                ? 'badge-income'
+                : item.status === 'PENDENTE'
+                  ? 'badge-warning'
+                  : 'badge-neutral';
+            const customerName = item.customer_name || customersMap.get(item.customer_id) || '-';
+            return `
+              <article class="item-card">
+                <div class="item-card-top">
+                  <div>
+                    <h2 class="item-card-title">${escapeHtml(item.description)}</h2>
+                    <div class="item-card-sub">${escapeHtml(formatDateBR(item.competence_date))} • ${escapeHtml(formatClassificationLabel(item.classification))}</div>
+                  </div>
+                  <span class="${isIn ? 'text-income' : 'text-expense'}">${isIn ? '+' : '-'} ${escapeHtml(formatCurrency(item.amount))}</span>
+                </div>
+                <div class="item-card-grid">
+                  <div><strong>Status:</strong> <span class="badge ${statusClass}">[${escapeHtml(item.status)}]</span></div>
+                  <div><strong>Metodo:</strong> ${escapeHtml(formatPaymentMethodLabel(item.payment_method))}</div>
+                  <div style="grid-column:span 2;"><strong>Cliente:</strong> ${escapeHtml(customerName)}</div>
+                </div>
+                <div class="item-card-actions">
+                  ${
+                    item.status === 'PENDENTE'
+                      ? `<button type="button" class="btn btn-success btn-sm" data-pay-entry="${escapeHtml(item.id)}">Confirmar Pagamento</button>`
+                      : ''
+                  }
+                  <button type="button" class="btn btn-secondary btn-sm" data-edit-entry="${escapeHtml(item.id)}">Editar</button>
+                  <button type="button" class="btn btn-danger btn-sm" data-del-entry="${escapeHtml(item.id)}">Excluir</button>
+                </div>
+              </article>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <div class="desktop-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Competencia</th>
+              <th>Descricao</th>
+              <th>Tipo / Classificacao</th>
+              <th>Pagamento</th>
+              <th>Status</th>
+              <th class="text-right">Valor</th>
+              <th class="text-right">Acoes</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${entries
+              .map((item) => {
+                const isIn = item.entry_type === 'ENTRADA';
+                const statusClass =
+                  item.status === 'PAGO'
+                    ? 'badge-income'
+                    : item.status === 'PENDENTE'
+                      ? 'badge-warning'
+                      : 'badge-neutral';
+                const customerName = item.customer_name || customersMap.get(item.customer_id) || '';
+                return `
+                  <tr>
+                    <td>${escapeHtml(formatDateBR(item.competence_date))}</td>
+                    <td>
+                      <strong>${escapeHtml(item.description)}</strong>
+                      ${customerName ? `<div style="font-size:0.78rem;color:var(--text-muted);">Cliente: ${escapeHtml(customerName)}</div>` : ''}
+                    </td>
+                    <td>
+                      <span class="badge ${isIn ? 'badge-income' : 'badge-expense'}">${escapeHtml(item.entry_type)}</span>
+                      <span style="margin-left:0.35rem;font-size:0.83rem;">${escapeHtml(formatClassificationLabel(item.classification))}</span>
+                    </td>
+                    <td>${escapeHtml(formatPaymentMethodLabel(item.payment_method))}</td>
+                    <td><span class="badge ${statusClass}">[${escapeHtml(item.status)}]</span></td>
+                    <td class="text-right ${isIn ? 'text-income' : 'text-expense'}">${isIn ? '+' : '-'} ${escapeHtml(formatCurrency(item.amount))}</td>
+                    <td class="text-right">
+                      <div class="table-actions">
+                        ${
+                          item.status === 'PENDENTE'
+                            ? `<button type="button" class="btn btn-success btn-sm" data-pay-entry="${escapeHtml(item.id)}">Confirmar Pagamento</button>`
+                            : ''
+                        }
+                        <button type="button" class="btn btn-secondary btn-sm" data-edit-entry="${escapeHtml(item.id)}">Editar</button>
+                        <button type="button" class="btn btn-danger btn-sm" data-del-entry="${escapeHtml(item.id)}">Excluir</button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+  main.innerHTML = `
+    <div class="page-header">
+      <div class="page-title-group">
+        <h1>Controle Financeiro</h1>
+        <p>Gestao completa de faturamento, custos fixos/variaveis, entradas, saidas e vendas rapidas.</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" id="fin-btn-new-order" class="btn btn-primary">+ Nova Venda / Pedido</button>
+        <button type="button" id="fin-btn-new-entry" class="btn btn-outline">+ Novo Lancamento</button>
+      </div>
+    </div>
+
+    <div class="tabs-scroll" role="tablist" aria-label="Filtro rapido financeiro">
+      ${tabs
+        .map(
+          (t) => `
+          <button type="button" class="tab-chip ${state.financialFilters.tab === t.id ? 'active' : ''}" data-fin-tab="${t.id}">
+            ${escapeHtml(t.label)}
+          </button>
+        `,
+        )
+        .join('')}
+    </div>
+
+    <form id="fin-filter-form" class="filter-bar">
+      <div>
+        <label for="fin-search">Buscar descricao</label>
+        <input type="search" id="fin-search" placeholder="Ex: Vela lavanda, embalagem..." value="${escapeHtml(state.financialFilters.search)}">
+      </div>
+      <div>
+        <label for="fin-status">Status</label>
+        <select id="fin-status">
+          <option value="" ${state.financialFilters.status === '' ? 'selected' : ''}>Todos os status</option>
+          <option value="PAGO" ${state.financialFilters.status === 'PAGO' ? 'selected' : ''}>PAGO</option>
+          <option value="PENDENTE" ${state.financialFilters.status === 'PENDENTE' ? 'selected' : ''}>PENDENTE</option>
+          <option value="CANCELADO" ${state.financialFilters.status === 'CANCELADO' ? 'selected' : ''}>CANCELADO</option>
+        </select>
+      </div>
+      <div>
+        <label for="fin-from">De</label>
+        <input type="date" id="fin-from" value="${escapeHtml(state.financialFilters.from)}">
+      </div>
+      <div>
+        <label for="fin-to">Ate</label>
+        <div style="display:flex;gap:0.4rem;">
+          <input type="date" id="fin-to" value="${escapeHtml(state.financialFilters.to)}">
+          <button type="submit" class="btn btn-secondary">Filtrar</button>
+        </div>
+      </div>
+    </form>
+
+    <section class="kpi-grid" aria-label="Subtotais Filtrados">
+      <article class="kpi-card kpi-income">
+        <span class="kpi-label">Entradas Pagas (Filtro)</span>
+        <strong class="kpi-value text-income">${escapeHtml(formatCurrency(sumEntradas))}</strong>
+      </article>
+      <article class="kpi-card kpi-expense">
+        <span class="kpi-label">Saidas Pagas (Filtro)</span>
+        <strong class="kpi-value text-expense">${escapeHtml(formatCurrency(sumSaidas))}</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Saldo Realizado (Filtro)</span>
+        <strong class="kpi-value ${saldoFiltro >= 0 ? 'text-income' : 'text-expense'}">${escapeHtml(formatCurrency(saldoFiltro))}</strong>
+      </article>
+      <article class="kpi-card kpi-warning">
+        <span class="kpi-label">Pendentes no Filtro</span>
+        <strong class="kpi-value">${escapeHtml(formatCurrency(sumPendentes))}</strong>
+      </article>
+    </section>
+
+    ${listMarkup}
+  `;
+
+  qsa('[data-fin-tab]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.financialFilters.tab = btn.getAttribute('data-fin-tab');
+      renderFinancialView();
+    });
+  });
+
+  qs('#fin-filter-form', main)?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    state.financialFilters.search = qs('#fin-search', main)?.value || '';
+    state.financialFilters.status = qs('#fin-status', main)?.value || '';
+    state.financialFilters.from = qs('#fin-from', main)?.value || '';
+    state.financialFilters.to = qs('#fin-to', main)?.value || '';
+    renderFinancialView();
+  });
+
+  qs('#fin-btn-new-entry', main)?.addEventListener('click', () => {
+    openFinancialEntryModal(null, () => renderFinancialView());
+  });
+
+  qs('#fin-btn-new-order', main)?.addEventListener('click', () => {
+    openQuickOrderModal(() => renderFinancialView());
+  });
+
+  qsa('[data-pay-entry]', main).forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-pay-entry');
+      btn.disabled = true;
+      try {
+        await api.updateFinancialEntry(id, { status: 'PAGO' });
+        showToast('Pagamento confirmado com sucesso!', 'success');
+        renderFinancialView();
+      } catch (err) {
+        showToast(err.message, 'error');
+        btn.disabled = false;
+      }
+    });
+  });
+
+  qsa('[data-edit-entry]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-edit-entry');
+      const found = state.financialEntries.find((x) => String(x.id) === String(id));
+      if (found) openFinancialEntryModal(found, () => renderFinancialView());
+    });
+  });
+
+  qsa('[data-del-entry]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-del-entry');
+      const found = state.financialEntries.find((x) => String(x.id) === String(id));
+      openConfirmDeleteModal({
+        title: 'Excluir Lancamento Financeiro',
+        description: `Deseja realmente excluir o lancamento "${found?.description || id}"? Esta acao nao pode ser desfeita.`,
+        onConfirm: async () => {
+          await api.deleteFinancialEntry(id);
+          showToast('Lancamento excluido com sucesso.', 'success');
+          renderFinancialView();
+        },
+      });
+    });
+  });
+}
+
+async function openFinancialEntryModal(entry = null, onSaved = null) {
+  if (state.customers.length === 0) {
+    try {
+      const cRes = await api.getCustomers();
+      state.customers = unwrapList(cRes, ['customers']);
+    } catch {
+      state.customers = [];
+    }
+  }
+
+  const isEdit = Boolean(entry?.id);
+  const currentType = entry?.entry_type || 'ENTRADA';
+  const currentClass = entry?.classification || (currentType === 'ENTRADA' ? 'FATURAMENTO' : 'CUSTO_VARIAVEL');
+  const currentStatus = entry?.status || 'PAGO';
+  const currentMethod = entry?.payment_method || 'PIX';
+  const currentDate = (entry?.competence_date || todayISO()).slice(0, 10);
+
+  const customerOptions = state.customers
+    .map(
+      (c) =>
+        `<option value="${escapeHtml(c.id)}" ${entry?.customer_id === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`,
+    )
+    .join('');
+
+  const html = `
+    <form id="modal-entry-form" class="form-grid">
+      <div id="entry-form-error" class="alert-banner alert-error hidden"></div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="entry-type">Tipo de Movimentacao</label>
+          <select id="entry-type" required>
+            <option value="ENTRADA" ${currentType === 'ENTRADA' ? 'selected' : ''}>ENTRADA (Receita / Caixa)</option>
+            <option value="SAIDA" ${currentType === 'SAIDA' ? 'selected' : ''}>SAIDA (Custo / Despesa)</option>
+          </select>
+        </div>
+        <div>
+          <label for="entry-classification">Classificacao Contabil</label>
+          <select id="entry-classification" required>
+            <option value="FATURAMENTO" ${currentClass === 'FATURAMENTO' ? 'selected' : ''}>Faturamento</option>
+            <option value="CUSTO_VARIAVEL" ${currentClass === 'CUSTO_VARIAVEL' ? 'selected' : ''}>Custo Variavel</option>
+            <option value="CUSTO_FIXO" ${currentClass === 'CUSTO_FIXO' ? 'selected' : ''}>Custo Fixo</option>
+            <option value="DESPESA_OPERACIONAL" ${currentClass === 'DESPESA_OPERACIONAL' ? 'selected' : ''}>Despesa Operacional</option>
+            <option value="APORTE" ${currentClass === 'APORTE' ? 'selected' : ''}>Aporte</option>
+            <option value="OUTROS" ${currentClass === 'OUTROS' ? 'selected' : ''}>Outros</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label for="entry-description">Descricao do Lancamento</label>
+        <input type="text" id="entry-description" required maxlength="255" value="${escapeHtml(entry?.description || '')}" placeholder="Ex: Venda Kit Velas Aromaticas / Compra de Cera Vegetal" autofocus>
+      </div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="entry-amount">Valor (R$)</label>
+          <input type="number" id="entry-amount" step="0.01" min="0.01" required value="${escapeHtml(entry?.amount ?? '')}" placeholder="0.00">
+        </div>
+        <div>
+          <label for="entry-date">Data de Competencia</label>
+          <input type="date" id="entry-date" required value="${escapeHtml(currentDate)}">
+        </div>
+      </div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="entry-method">Forma de Pagamento</label>
+          <select id="entry-method">
+            <option value="PIX" ${currentMethod === 'PIX' ? 'selected' : ''}>PIX</option>
+            <option value="CARTAO_CREDITO" ${currentMethod === 'CARTAO_CREDITO' ? 'selected' : ''}>Cartao de Credito</option>
+            <option value="CARTAO_DEBITO" ${currentMethod === 'CARTAO_DEBITO' ? 'selected' : ''}>Cartao de Debito</option>
+            <option value="DINHEIRO" ${currentMethod === 'DINHEIRO' ? 'selected' : ''}>Dinheiro</option>
+            <option value="BOLETO" ${currentMethod === 'BOLETO' ? 'selected' : ''}>Boleto</option>
+            <option value="TRANSFERENCIA" ${currentMethod === 'TRANSFERENCIA' ? 'selected' : ''}>Transferencia</option>
+          </select>
+        </div>
+        <div>
+          <label for="entry-status">Status</label>
+          <select id="entry-status">
+            <option value="PAGO" ${currentStatus === 'PAGO' ? 'selected' : ''}>PAGO</option>
+            <option value="PENDENTE" ${currentStatus === 'PENDENTE' ? 'selected' : ''}>PENDENTE</option>
+            <option value="CANCELADO" ${currentStatus === 'CANCELADO' ? 'selected' : ''}>CANCELADO</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label for="entry-customer">Cliente Vinculado (Opcional)</label>
+        <select id="entry-customer">
+          <option value="">Sem vinculo de cliente</option>
+          ${customerOptions}
+        </select>
+      </div>
+
+      <div>
+        <label for="entry-notes">Observacoes (Opcional)</label>
+        <textarea id="entry-notes" rows="2" placeholder="Detalhes adicionais...">${escapeHtml(entry?.notes || '')}</textarea>
+      </div>
+
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" data-close-modal>Cancelar</button>
+        <button type="submit" id="btn-save-entry" class="btn btn-primary">
+          ${isEdit ? 'Salvar Alteracoes' : 'Registrar Lancamento'}
+        </button>
+      </div>
+    </form>
+  `;
+
+  openModal(isEdit ? 'Editar Lancamento Financeiro' : 'Novo Lancamento Financeiro', html, (container) => {
+    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+
+    const typeSel = qs('#entry-type', container);
+    const classSel = qs('#entry-classification', container);
+    typeSel?.addEventListener('change', () => {
+      if (!isEdit && classSel) {
+        classSel.value = typeSel.value === 'ENTRADA' ? 'FATURAMENTO' : 'CUSTO_VARIAVEL';
+      }
+    });
+
+    qs('#modal-entry-form', container)?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = qs('#btn-save-entry', container);
+      const errBox = qs('#entry-form-error', container);
+      errBox?.classList.add('hidden');
+      saveBtn.disabled = true;
+
+      const payload = {
+        entry_type: qs('#entry-type', container).value,
+        classification: qs('#entry-classification', container).value,
+        description: qs('#entry-description', container).value.trim(),
+        amount: Number(qs('#entry-amount', container).value),
+        competence_date: qs('#entry-date', container).value,
+        payment_method: qs('#entry-method', container).value,
+        status: qs('#entry-status', container).value,
+        customer_id: qs('#entry-customer', container).value || null,
+        notes: qs('#entry-notes', container).value.trim() || null,
+      };
+
+      try {
+        if (isEdit) {
+          await api.updateFinancialEntry(entry.id, payload);
+          showToast('Lancamento atualizado com sucesso!', 'success');
+        } else {
+          await api.createFinancialEntry(payload);
+          showToast('Lancamento registrado com sucesso!', 'success');
+        }
+        closeModal();
+        if (onSaved) onSaved();
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = `[ERRO] ${err.message}`;
+          errBox.classList.remove('hidden');
+        }
+        saveBtn.disabled = false;
+      }
+    });
+  });
+}
+
+async function openQuickOrderModal(onSaved = null) {
+  try {
+    const [prodRes, custRes] = await Promise.all([
+      api.getProducts({ active: 'true' }),
+      api.getCustomers({ active: 'true' }),
+    ]);
+    state.products = unwrapList(prodRes, ['products']).filter((p) => p.is_active !== false);
+    state.customers = unwrapList(custRes, ['customers']);
+  } catch (err) {
+    showToast(`Falha ao carregar dados para venda: ${err.message}`, 'error');
+    return;
+  }
+
+  if (state.products.length === 0) {
+    showToast('Cadastre pelo menos um produto ativo antes de registrar uma venda.', 'error');
+    navigateTo('#produtos');
+    return;
+  }
+
+  const orderLines = [
+    {
+      product_id: state.products[0].id,
+      quantity: 1,
+      unit_price: Number(state.products[0].sale_price || 0),
+    },
+  ];
+
+  const customerOptions = state.customers
+    .map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`)
+    .join('');
+
+  const html = `
+    <form id="modal-order-form" class="form-grid">
+      <div id="order-form-error" class="alert-banner alert-error hidden"></div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="order-customer">Cliente (Opcional)</label>
+          <select id="order-customer">
+            <option value="">Venda Balcao / Consumidor Final</option>
+            ${customerOptions}
+          </select>
+        </div>
+        <div>
+          <label for="order-date">Data da Venda</label>
+          <input type="date" id="order-date" required value="${escapeHtml(todayISO())}">
+        </div>
+      </div>
+
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.4rem;">
+          <span class="field-label" style="margin:0;">Itens do Pedido</span>
+          <button type="button" id="btn-add-order-line" class="btn btn-secondary btn-sm">+ Adicionar Item</button>
+        </div>
+        <div id="order-lines-container"></div>
+      </div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="order-discount">Desconto (R$)</label>
+          <input type="number" id="order-discount" step="0.01" min="0" value="0">
+        </div>
+        <div>
+          <label for="order-method">Forma de Pagamento</label>
+          <select id="order-method">
+            <option value="PIX">PIX</option>
+            <option value="CARTAO_CREDITO">Cartao de Credito</option>
+            <option value="CARTAO_DEBITO">Cartao de Debito</option>
+            <option value="DINHEIRO">Dinheiro</option>
+            <option value="BOLETO">Boleto</option>
+            <option value="TRANSFERENCIA">Transferencia</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="order-status">Status Financeiro</label>
+          <select id="order-status">
+            <option value="PAGO">PAGO (Baixa imediata no caixa)</option>
+            <option value="PENDENTE">PENDENTE (Contas a receber)</option>
+          </select>
+        </div>
+        <div style="display:flex;align-items:end;">
+          <label class="checkbox-row">
+            <input type="checkbox" id="order-record-cmv" checked>
+            <span>Conciliar CMV em Custos Variaveis</span>
+          </label>
+        </div>
+      </div>
+
+      <div>
+        <label for="order-notes">Observacoes do Pedido (Opcional)</label>
+        <input type="text" id="order-notes" maxlength="400" placeholder="Ex: Embalagem para presente...">
+      </div>
+
+      <div id="order-totals-box" class="card" style="background:var(--bg-subtle);padding:0.85rem;"></div>
+
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" data-close-modal>Cancelar</button>
+        <button type="submit" id="btn-submit-order" class="btn btn-primary">Confirmar Venda</button>
+      </div>
+    </form>
+  `;
+
+  openModal('Nova Venda / Pedido Rapido', html, (container) => {
+    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+    const linesContainer = qs('#order-lines-container', container);
+    const discountInput = qs('#order-discount', container);
+    const totalsBox = qs('#order-totals-box', container);
+
+    function renderLinesAndTotals() {
+      linesContainer.innerHTML = orderLines
+        .map((line, idx) => {
+          const prodOptions = state.products
+            .map(
+              (p) =>
+                `<option value="${escapeHtml(p.id)}" ${String(p.id) === String(line.product_id) ? 'selected' : ''}>${escapeHtml(p.name)} (Est: ${escapeHtml(String(p.stock_qty ?? 0))} ${escapeHtml(p.unit || 'UN')})</option>`,
+            )
+            .join('');
+          return `
+            <div class="order-line-row">
+              <div>
+                <label>Produto</label>
+                <select data-line-prod="${idx}">${prodOptions}</select>
+              </div>
+              <div>
+                <label>Qtd</label>
+                <input type="number" step="0.001" min="0.001" data-line-qty="${idx}" value="${escapeHtml(String(line.quantity))}">
+              </div>
+              <div>
+                <label>Preco Unit. (R$)</label>
+                <input type="number" step="0.01" min="0" data-line-price="${idx}" value="${escapeHtml(String(line.unit_price))}">
+              </div>
+              <div>
+                ${
+                  orderLines.length > 1
+                    ? `<button type="button" class="btn btn-danger btn-sm" data-line-remove="${idx}">Remover</button>`
+                    : ''
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      qsa('[data-line-prod]', linesContainer).forEach((sel) => {
+        sel.addEventListener('change', () => {
+          const idx = Number(sel.getAttribute('data-line-prod'));
+          const chosen = state.products.find((p) => String(p.id) === sel.value);
+          orderLines[idx].product_id = sel.value;
+          if (chosen) {
+            orderLines[idx].unit_price = Number(chosen.sale_price || 0);
+          }
+          renderLinesAndTotals();
+        });
+      });
+
+      qsa('[data-line-qty]', linesContainer).forEach((inp) => {
+        inp.addEventListener('input', () => {
+          const idx = Number(inp.getAttribute('data-line-qty'));
+          orderLines[idx].quantity = Number(inp.value || 0);
+          updateSummaryOnly();
+        });
+      });
+
+      qsa('[data-line-price]', linesContainer).forEach((inp) => {
+        inp.addEventListener('input', () => {
+          const idx = Number(inp.getAttribute('data-line-price'));
+          orderLines[idx].unit_price = Number(inp.value || 0);
+          updateSummaryOnly();
+        });
+      });
+
+      qsa('[data-line-remove]', linesContainer).forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.getAttribute('data-line-remove'));
+          orderLines.splice(idx, 1);
+          renderLinesAndTotals();
+        });
+      });
+
+      updateSummaryOnly();
+    }
+
+    function updateSummaryOnly() {
+      let subtotal = 0;
+      let totalCost = 0;
+      for (const l of orderLines) {
+        const prod = state.products.find((p) => String(p.id) === String(l.product_id));
+        const qty = Math.max(0, Number(l.quantity || 0));
+        const price = Math.max(0, Number(l.unit_price || 0));
+        subtotal += qty * price;
+        totalCost += qty * Number(prod?.cost_price || 0);
+      }
+      const discount = Math.max(0, Number(discountInput?.value || 0));
+      const netTotal = Math.max(0, subtotal - discount);
+
+      totalsBox.innerHTML = `
+        <div style="display:flex;justify-content:space-between;font-size:0.88rem;">
+          <span>Subtotal dos Itens:</span>
+          <strong>${escapeHtml(formatCurrency(subtotal))}</strong>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:0.88rem;color:var(--text-muted);">
+          <span>CMV Estimado dos Produtos:</span>
+          <span>${escapeHtml(formatCurrency(totalCost))}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:1.08rem;margin-top:0.35rem;padding-top:0.35rem;border-top:1px solid var(--border-color);">
+          <strong>Total Liquido da Venda:</strong>
+          <strong class="text-income">${escapeHtml(formatCurrency(netTotal))}</strong>
+        </div>
+      `;
+    }
+
+    discountInput?.addEventListener('input', updateSummaryOnly);
+
+    qs('#btn-add-order-line', container)?.addEventListener('click', () => {
+      orderLines.push({
+        product_id: state.products[0].id,
+        quantity: 1,
+        unit_price: Number(state.products[0].sale_price || 0),
+      });
+      renderLinesAndTotals();
+    });
+
+    renderLinesAndTotals();
+
+    qs('#modal-order-form', container)?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const submitBtn = qs('#btn-submit-order', container);
+      const errBox = qs('#order-form-error', container);
+      errBox?.classList.add('hidden');
+      submitBtn.disabled = true;
+
+      const payload = {
+        customer_id: qs('#order-customer', container).value || null,
+        competence_date: qs('#order-date', container).value,
+        discount_amount: Number(discountInput.value || 0),
+        payment_method: qs('#order-method', container).value,
+        status: qs('#order-status', container).value,
+        recordCmv: Boolean(qs('#order-record-cmv', container).checked),
+        notes: qs('#order-notes', container).value.trim() || null,
+        items: orderLines.map((l) => ({
+          product_id: l.product_id,
+          quantity: Number(l.quantity),
+          unit_price: Number(l.unit_price),
+        })),
+      };
+
+      try {
+        await api.createOrder(payload);
+        showToast('Venda registrada! Faturamento, caixa e estoque atualizados.', 'success');
+        closeModal();
+        if (onSaved) onSaved();
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = `[ERRO] ${err.message}`;
+          errBox.classList.remove('hidden');
+        }
+        submitBtn.disabled = false;
+      }
+    });
+  });
+}
+
+/* ==========================================================================
+   5. Cadastro de Produtos e Estoque (#produtos)
+   ========================================================================== */
+
+async function renderProductsView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  main.innerHTML = `<div class="card"><p>[INFO] Carregando catalogo interno de produtos...</p></div>`;
+
+  try {
+    const res = await api.getProducts();
+    state.products = unwrapList(res, ['products']);
+    paintProductsView();
+  } catch (err) {
+    main.innerHTML = `<div class="alert-banner alert-error">[ERRO] Falha ao carregar produtos: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function paintProductsView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  const categories = Array.from(
+    new Set(state.products.map((p) => p.category).filter(Boolean)),
+  ).sort();
+
+  const search = state.productFilters.search.trim().toLowerCase();
+  const catFilter = state.productFilters.category;
+
+  const filtered = state.products.filter((p) => {
+    if (catFilter && p.category !== catFilter) return false;
+    if (search) {
+      const hay = `${p.sku || ''} ${p.name || ''} ${p.category || ''} ${p.description || ''}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+
+  const listHtml =
+    filtered.length === 0
+      ? `<div class="empty-state"><p>Nenhum produto encontrado para os criterios informados.</p></div>`
+      : `
+      <div class="mobile-cards-list">
+        ${filtered
+          .map((p) => {
+            const { profitAmount, marginPct } = calcProfitMargin(p.cost_price, p.sale_price);
+            const isLowStock = Number(p.stock_qty ?? 0) <= Number(p.min_stock_qty ?? 0);
+            return `
+              <article class="item-card">
+                <div class="item-card-top">
+                  <div>
+                    <h2 class="item-card-title">${escapeHtml(p.name)}</h2>
+                    <div class="item-card-sub">SKU: ${escapeHtml(p.sku)} • ${escapeHtml(p.category || 'GERAL')}</div>
+                  </div>
+                  <strong>${escapeHtml(formatCurrency(p.sale_price))}</strong>
+                </div>
+                <div class="item-card-grid">
+                  <div><strong>Custo:</strong> ${escapeHtml(formatCurrency(p.cost_price))}</div>
+                  <div><strong>Margem:</strong> ${escapeHtml(formatCurrency(profitAmount))} (${escapeHtml(formatPercent(marginPct))})</div>
+                  <div style="grid-column:span 2;">
+                    <strong>Estoque:</strong> ${escapeHtml(String(p.stock_qty ?? 0))} / Min ${escapeHtml(String(p.min_stock_qty ?? 0))} ${escapeHtml(p.unit || 'UN')}
+                    ${isLowStock ? '<span class="badge badge-warning" style="margin-left:0.35rem;">[ESTOQUE BAIXO]</span>' : ''}
+                  </div>
+                </div>
+                <div class="item-card-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" data-edit-prod="${escapeHtml(p.id)}">Editar</button>
+                  <button type="button" class="btn btn-danger btn-sm" data-del-prod="${escapeHtml(p.id)}">Excluir</button>
+                </div>
+              </article>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <div class="desktop-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>SKU</th>
+              <th>Produto / Categoria</th>
+              <th class="text-right">Custo</th>
+              <th class="text-right">Venda</th>
+              <th class="text-right">Margem (R$ / %)</th>
+              <th>Estoque Atual / Min</th>
+              <th>Status</th>
+              <th class="text-right">Acoes</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered
+              .map((p) => {
+                const { profitAmount, marginPct } = calcProfitMargin(p.cost_price, p.sale_price);
+                const isLowStock = Number(p.stock_qty ?? 0) <= Number(p.min_stock_qty ?? 0);
+                return `
+                  <tr>
+                    <td><code>${escapeHtml(p.sku)}</code></td>
+                    <td>
+                      <strong>${escapeHtml(p.name)}</strong>
+                      <div style="font-size:0.78rem;color:var(--text-muted);">${escapeHtml(p.category || 'GERAL')} • ${escapeHtml(p.unit || 'UN')}</div>
+                    </td>
+                    <td class="text-right">${escapeHtml(formatCurrency(p.cost_price))}</td>
+                    <td class="text-right"><strong>${escapeHtml(formatCurrency(p.sale_price))}</strong></td>
+                    <td class="text-right ${profitAmount >= 0 ? 'text-income' : 'text-expense'}">
+                      ${escapeHtml(formatCurrency(profitAmount))} (${escapeHtml(formatPercent(marginPct))})
+                    </td>
+                    <td>
+                      <span>${escapeHtml(String(p.stock_qty ?? 0))} / ${escapeHtml(String(p.min_stock_qty ?? 0))} ${escapeHtml(p.unit || 'UN')}</span>
+                      ${isLowStock ? '<div style="margin-top:0.2rem;"><span class="badge badge-warning">[ESTOQUE BAIXO]</span></div>' : ''}
+                    </td>
+                    <td>
+                      <span class="badge ${p.is_active !== false ? 'badge-income' : 'badge-neutral'}">
+                        [${p.is_active !== false ? 'ATIVO' : 'INATIVO'}]
+                      </span>
+                    </td>
+                    <td class="text-right">
+                      <div class="table-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" data-edit-prod="${escapeHtml(p.id)}">Editar</button>
+                        <button type="button" class="btn btn-danger btn-sm" data-del-prod="${escapeHtml(p.id)}">Excluir</button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+  main.innerHTML = `
+    <div class="page-header">
+      <div class="page-title-group">
+        <h1>Produtos &amp; Estoque</h1>
+        <p>Controle de SKU, custo unitario, preco de venda, margem de lucro e alertas de reposicao.</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" id="btn-new-product" class="btn btn-primary">+ Novo Produto</button>
+      </div>
+    </div>
+
+    <div class="filter-bar" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
+      <div>
+        <label for="prod-search">Buscar por nome ou SKU</label>
+        <input type="search" id="prod-search" placeholder="Ex: DL-VELA-01, Lavanda..." value="${escapeHtml(state.productFilters.search)}">
+      </div>
+      <div>
+        <label for="prod-category-filter">Categoria</label>
+        <select id="prod-category-filter">
+          <option value="">Todas as categorias</option>
+          ${categories
+            .map(
+              (cat) =>
+                `<option value="${escapeHtml(cat)}" ${state.productFilters.category === cat ? 'selected' : ''}>${escapeHtml(cat)}</option>`,
+            )
+            .join('')}
+        </select>
+      </div>
+    </div>
+
+    ${listHtml}
+  `;
+
+  const searchInput = qs('#prod-search', main);
+  searchInput?.addEventListener('input', (e) => {
+    state.productFilters.search = e.target.value;
+    const pos = e.target.selectionStart;
+    paintProductsView();
+    const next = qs('#prod-search', main);
+    if (next) {
+      next.focus();
+      if (typeof pos === 'number') next.setSelectionRange(pos, pos);
+    }
+  });
+
+  qs('#prod-category-filter', main)?.addEventListener('change', (e) => {
+    state.productFilters.category = e.target.value;
+    paintProductsView();
+  });
+
+  qs('#btn-new-product', main)?.addEventListener('click', () => {
+    openProductModal(null);
+  });
+
+  qsa('[data-edit-prod]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-edit-prod');
+      const prod = state.products.find((x) => String(x.id) === String(id));
+      if (prod) openProductModal(prod);
+    });
+  });
+
+  qsa('[data-del-prod]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-del-prod');
+      const prod = state.products.find((x) => String(x.id) === String(id));
+      openConfirmDeleteModal({
+        title: 'Excluir Produto',
+        description: `Deseja realmente excluir ou inativar o produto "${prod?.name || id}"?`,
+        onConfirm: async () => {
+          await api.deleteProduct(id);
+          showToast('Produto removido com sucesso.', 'success');
+          renderProductsView();
+        },
+      });
+    });
+  });
+}
+
+function openProductModal(product = null) {
+  const isEdit = Boolean(product?.id);
+  const unit = product?.unit || 'UN';
+
+  const html = `
+    <form id="modal-product-form" class="form-grid">
+      <div id="prod-form-error" class="alert-banner alert-error hidden"></div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="prod-sku">SKU (Codigo Unico)</label>
+          <input type="text" id="prod-sku" required maxlength="64" value="${escapeHtml(product?.sku || '')}" placeholder="Ex: DL-VELA-001" autofocus>
+        </div>
+        <div>
+          <label for="prod-unit">Unidade</label>
+          <select id="prod-unit">
+            <option value="UN" ${unit === 'UN' ? 'selected' : ''}>UN (Unidade)</option>
+            <option value="KIT" ${unit === 'KIT' ? 'selected' : ''}>KIT</option>
+            <option value="CX" ${unit === 'CX' ? 'selected' : ''}>CX (Caixa)</option>
+            <option value="KG" ${unit === 'KG' ? 'selected' : ''}>KG (Quilograma)</option>
+            <option value="PCT" ${unit === 'PCT' ? 'selected' : ''}>PCT (Pacote)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="prod-name">Nome do Produto</label>
+          <input type="text" id="prod-name" required maxlength="160" value="${escapeHtml(product?.name || '')}" placeholder="Ex: Vela Aromatica Baunilha 180g">
+        </div>
+        <div>
+          <label for="prod-category">Categoria</label>
+          <input type="text" id="prod-category" required maxlength="80" value="${escapeHtml(product?.category || 'Velas Aromaticas')}" placeholder="Ex: Velas Aromaticas">
+        </div>
+      </div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="prod-cost">Preco de Custo (R$)</label>
+          <input type="number" id="prod-cost" step="0.01" min="0" required value="${escapeHtml(String(product?.cost_price ?? 0))}">
+        </div>
+        <div>
+          <label for="prod-sale">Preco de Venda (R$)</label>
+          <input type="number" id="prod-sale" step="0.01" min="0" required value="${escapeHtml(String(product?.sale_price ?? 0))}">
+        </div>
+      </div>
+
+      <div id="prod-margin-preview" class="card" style="background:var(--bg-subtle);padding:0.7rem 0.9rem;font-size:0.88rem;"></div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="prod-stock">Estoque Atual</label>
+          <input type="number" id="prod-stock" step="0.001" min="0" required value="${escapeHtml(String(product?.stock_qty ?? 0))}">
+        </div>
+        <div>
+          <label for="prod-min-stock">Estoque Minimo (Alerta)</label>
+          <input type="number" id="prod-min-stock" step="0.001" min="0" required value="${escapeHtml(String(product?.min_stock_qty ?? 5))}">
+        </div>
+      </div>
+
+      <div>
+        <label for="prod-desc">Descricao Comercial (Exibida nos Catalogos)</label>
+        <textarea id="prod-desc" rows="2" placeholder="Notas olfativas, composicao artesanal...">${escapeHtml(product?.description || '')}</textarea>
+      </div>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="prod-active" ${product?.is_active !== false ? 'checked' : ''}>
+        <span>Produto ativo para vendas e catalogos</span>
+      </label>
+
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" data-close-modal>Cancelar</button>
+        <button type="submit" id="btn-save-prod" class="btn btn-primary">
+          ${isEdit ? 'Salvar Produto' : 'Cadastrar Produto'}
+        </button>
+      </div>
+    </form>
+  `;
+
+  openModal(isEdit ? 'Editar Produto' : 'Novo Produto', html, (container) => {
+    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+    const costInp = qs('#prod-cost', container);
+    const saleInp = qs('#prod-sale', container);
+    const previewEl = qs('#prod-margin-preview', container);
+
+    function refreshMarginPreview() {
+      const { profitAmount, marginPct } = calcProfitMargin(costInp?.value, saleInp?.value);
+      if (previewEl) {
+        previewEl.innerHTML = `Lucro Unitario Estimado: <strong class="${profitAmount >= 0 ? 'text-income' : 'text-expense'}">${escapeHtml(formatCurrency(profitAmount))} (${escapeHtml(formatPercent(marginPct))})</strong>`;
+      }
+    }
+
+    costInp?.addEventListener('input', refreshMarginPreview);
+    saleInp?.addEventListener('input', refreshMarginPreview);
+    refreshMarginPreview();
+
+    qs('#modal-product-form', container)?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = qs('#btn-save-prod', container);
+      const errBox = qs('#prod-form-error', container);
+      errBox?.classList.add('hidden');
+      saveBtn.disabled = true;
+
+      const payload = {
+        sku: qs('#prod-sku', container).value.trim(),
+        unit: qs('#prod-unit', container).value,
+        name: qs('#prod-name', container).value.trim(),
+        category: qs('#prod-category', container).value.trim(),
+        cost_price: Number(costInp.value),
+        sale_price: Number(saleInp.value),
+        stock_qty: Number(qs('#prod-stock', container).value),
+        min_stock_qty: Number(qs('#prod-min-stock', container).value),
+        description: qs('#prod-desc', container).value.trim() || null,
+        is_active: Boolean(qs('#prod-active', container).checked),
+      };
+
+      try {
+        if (isEdit) {
+          await api.updateProduct(product.id, payload);
+          showToast('Produto atualizado com sucesso!', 'success');
+        } else {
+          await api.createProduct(payload);
+          showToast('Produto cadastrado com sucesso!', 'success');
+        }
+        closeModal();
+        renderProductsView();
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = `[ERRO] ${err.message}`;
+          errBox.classList.remove('hidden');
+        }
+        saveBtn.disabled = false;
+      }
+    });
+  });
+}
+
+/* ==========================================================================
+   6. Cadastro de Clientes (#clientes)
+   ========================================================================== */
+
+async function renderCustomersView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  main.innerHTML = `<div class="card"><p>[INFO] Carregando base de clientes...</p></div>`;
+
+  try {
+    const res = await api.getCustomers();
+    state.customers = unwrapList(res, ['customers']);
+    paintCustomersView();
+  } catch (err) {
+    main.innerHTML = `<div class="alert-banner alert-error">[ERRO] Falha ao carregar clientes: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function paintCustomersView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  const search = state.customerFilters.search.trim().toLowerCase();
+  const activeFilter = state.customerFilters.active;
+
+  const filtered = state.customers.filter((c) => {
+    if (activeFilter === 'true' && c.is_active === false) return false;
+    if (activeFilter === 'false' && c.is_active !== false) return false;
+    if (search) {
+      const hay = `${c.name || ''} ${c.document || ''} ${c.email || ''} ${c.phone || ''} ${c.city || ''}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+
+  const listHtml =
+    filtered.length === 0
+      ? `<div class="empty-state"><p>Nenhum cliente encontrado para a busca informada.</p></div>`
+      : `
+      <div class="mobile-cards-list">
+        ${filtered
+          .map((c) => {
+            const loc = [c.city, c.state].filter(Boolean).join('/');
+            return `
+              <article class="item-card">
+                <div class="item-card-top">
+                  <div>
+                    <h2 class="item-card-title">${escapeHtml(c.name)}</h2>
+                    <div class="item-card-sub">${escapeHtml(c.email || 'Sem e-mail')}</div>
+                  </div>
+                  <span class="badge ${c.is_active !== false ? 'badge-income' : 'badge-neutral'}">
+                    [${c.is_active !== false ? 'ATIVO' : 'INATIVO'}]
+                  </span>
+                </div>
+                <div class="item-card-grid">
+                  <div><strong>Doc:</strong> ${escapeHtml(c.document || '-')}</div>
+                  <div><strong>Tel:</strong> ${escapeHtml(c.phone || '-')}</div>
+                  <div style="grid-column:span 2;"><strong>Cidade/UF:</strong> ${escapeHtml(loc || '-')}</div>
+                </div>
+                <div class="item-card-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" data-edit-cust="${escapeHtml(c.id)}">Editar</button>
+                  <button type="button" class="btn btn-danger btn-sm" data-del-cust="${escapeHtml(c.id)}">Excluir</button>
+                </div>
+              </article>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <div class="desktop-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Nome</th>
+              <th>CPF / CNPJ</th>
+              <th>Telefone</th>
+              <th>E-mail</th>
+              <th>Cidade / UF</th>
+              <th>Status</th>
+              <th class="text-right">Acoes</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered
+              .map((c) => {
+                const loc = [c.city, c.state].filter(Boolean).join('/');
+                return `
+                  <tr>
+                    <td><strong>${escapeHtml(c.name)}</strong></td>
+                    <td>${escapeHtml(c.document || '-')}</td>
+                    <td>${escapeHtml(c.phone || '-')}</td>
+                    <td>${escapeHtml(c.email || '-')}</td>
+                    <td>${escapeHtml(loc || '-')}</td>
+                    <td>
+                      <span class="badge ${c.is_active !== false ? 'badge-income' : 'badge-neutral'}">
+                        [${c.is_active !== false ? 'ATIVO' : 'INATIVO'}]
+                      </span>
+                    </td>
+                    <td class="text-right">
+                      <div class="table-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" data-edit-cust="${escapeHtml(c.id)}">Editar</button>
+                        <button type="button" class="btn btn-danger btn-sm" data-del-cust="${escapeHtml(c.id)}">Excluir</button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+  main.innerHTML = `
+    <div class="page-header">
+      <div class="page-title-group">
+        <h1>Cadastro de Clientes</h1>
+        <p>Relacionamento comercial, contatos e historico cadastral de clientes Doce Luz.</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" id="btn-new-customer" class="btn btn-primary">+ Novo Cliente</button>
+      </div>
+    </div>
+
+    <div class="filter-bar" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
+      <div>
+        <label for="cust-search">Busca instantanea</label>
+        <input type="search" id="cust-search" placeholder="Nome, CPF/CNPJ, telefone ou cidade..." value="${escapeHtml(state.customerFilters.search)}">
+      </div>
+      <div>
+        <label for="cust-active-filter">Situacao</label>
+        <select id="cust-active-filter">
+          <option value="" ${state.customerFilters.active === '' ? 'selected' : ''}>Todos</option>
+          <option value="true" ${state.customerFilters.active === 'true' ? 'selected' : ''}>Somente Ativos</option>
+          <option value="false" ${state.customerFilters.active === 'false' ? 'selected' : ''}>Somente Inativos</option>
+        </select>
+      </div>
+    </div>
+
+    ${listHtml}
+  `;
+
+  const searchInp = qs('#cust-search', main);
+  searchInp?.addEventListener('input', (e) => {
+    state.customerFilters.search = e.target.value;
+    const pos = e.target.selectionStart;
+    paintCustomersView();
+    const next = qs('#cust-search', main);
+    if (next) {
+      next.focus();
+      if (typeof pos === 'number') next.setSelectionRange(pos, pos);
+    }
+  });
+
+  qs('#cust-active-filter', main)?.addEventListener('change', (e) => {
+    state.customerFilters.active = e.target.value;
+    paintCustomersView();
+  });
+
+  qs('#btn-new-customer', main)?.addEventListener('click', () => {
+    openCustomerModal(null);
+  });
+
+  qsa('[data-edit-cust]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-edit-cust');
+      const cust = state.customers.find((x) => String(x.id) === String(id));
+      if (cust) openCustomerModal(cust);
+    });
+  });
+
+  qsa('[data-del-cust]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-del-cust');
+      const cust = state.customers.find((x) => String(x.id) === String(id));
+      openConfirmDeleteModal({
+        title: 'Excluir Cliente',
+        description: `Confirma a exclusao do cadastro de "${cust?.name || id}"?`,
+        onConfirm: async () => {
+          await api.deleteCustomer(id);
+          showToast('Cliente removido com sucesso.', 'success');
+          renderCustomersView();
+        },
+      });
+    });
+  });
+}
+
+function openCustomerModal(customer = null) {
+  const isEdit = Boolean(customer?.id);
+
+  const html = `
+    <form id="modal-customer-form" class="form-grid">
+      <div id="cust-form-error" class="alert-banner alert-error hidden"></div>
+
+      <div>
+        <label for="cust-name">Nome Completo / Razao Social</label>
+        <input type="text" id="cust-name" required maxlength="160" value="${escapeHtml(customer?.name || '')}" placeholder="Ex: Mariana Oliveira" autofocus>
+      </div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="cust-doc">CPF ou CNPJ (Somente digitos ou formatado)</label>
+          <input type="text" id="cust-doc" maxlength="20" value="${escapeHtml(customer?.document || '')}" placeholder="11 ou 14 digitos">
+        </div>
+        <div>
+          <label for="cust-phone">Telefone / WhatsApp</label>
+          <input type="tel" id="cust-phone" maxlength="25" value="${escapeHtml(customer?.phone || '')}" placeholder="(11) 99999-0000">
+        </div>
+      </div>
+
+      <div>
+        <label for="cust-email">E-mail</label>
+        <input type="email" id="cust-email" maxlength="254" value="${escapeHtml(customer?.email || '')}" placeholder="cliente@email.com">
+      </div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="cust-city">Cidade</label>
+          <input type="text" id="cust-city" maxlength="120" value="${escapeHtml(customer?.city || '')}" placeholder="Ex: Sao Paulo">
+        </div>
+        <div>
+          <label for="cust-state">UF (2 letras)</label>
+          <input type="text" id="cust-state" maxlength="2" value="${escapeHtml(customer?.state || '')}" placeholder="SP">
+        </div>
+      </div>
+
+      <div>
+        <label for="cust-address">Endereco (Opcional)</label>
+        <input type="text" id="cust-address" maxlength="255" value="${escapeHtml(customer?.address || '')}">
+      </div>
+
+      <div>
+        <label for="cust-notes">Observacoes (Opcional)</label>
+        <textarea id="cust-notes" rows="2">${escapeHtml(customer?.notes || '')}</textarea>
+      </div>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="cust-active" ${customer?.is_active !== false ? 'checked' : ''}>
+        <span>Cadastro ativo</span>
+      </label>
+
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" data-close-modal>Cancelar</button>
+        <button type="submit" id="btn-save-cust" class="btn btn-primary">
+          ${isEdit ? 'Salvar Alteracoes' : 'Cadastrar Cliente'}
+        </button>
+      </div>
+    </form>
+  `;
+
+  openModal(isEdit ? 'Editar Cliente' : 'Novo Cliente', html, (container) => {
+    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+
+    qs('#modal-customer-form', container)?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = qs('#btn-save-cust', container);
+      const errBox = qs('#cust-form-error', container);
+      errBox?.classList.add('hidden');
+      saveBtn.disabled = true;
+
+      const payload = {
+        name: qs('#cust-name', container).value.trim(),
+        document: qs('#cust-doc', container).value.trim() || null,
+        phone: qs('#cust-phone', container).value.trim() || null,
+        email: qs('#cust-email', container).value.trim() || null,
+        city: qs('#cust-city', container).value.trim() || null,
+        state: qs('#cust-state', container).value.trim().toUpperCase() || null,
+        address: qs('#cust-address', container).value.trim() || null,
+        notes: qs('#cust-notes', container).value.trim() || null,
+        is_active: Boolean(qs('#cust-active', container).checked),
+      };
+
+      try {
+        if (isEdit) {
+          await api.updateCustomer(customer.id, payload);
+          showToast('Cliente atualizado com sucesso!', 'success');
+        } else {
+          await api.createCustomer(payload);
+          showToast('Cliente cadastrado com sucesso!', 'success');
+        }
+        closeModal();
+        renderCustomersView();
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = `[ERRO] ${err.message}`;
+          errBox.classList.remove('hidden');
+        }
+        saveBtn.disabled = false;
+      }
+    });
+  });
+}
+
+/* ==========================================================================
+   7. Gestao de Catalogos Digitais (#catalogos)
+   ========================================================================== */
+
+async function renderCatalogsView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  main.innerHTML = `<div class="card"><p>[INFO] Carregando catalogos digitais...</p></div>`;
+
+  try {
+    const [catRes, prodRes] = await Promise.all([
+      api.getCatalogs(),
+      api.getProducts().catch(() => []),
+    ]);
+    state.catalogs = unwrapList(catRes, ['catalogs']);
+    state.products = unwrapList(prodRes, ['products']);
+    paintCatalogsView();
+  } catch (err) {
+    main.innerHTML = `<div class="alert-banner alert-error">[ERRO] Falha ao carregar catalogos: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function paintCatalogsView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  const listHtml =
+    state.catalogs.length === 0
+      ? `<div class="empty-state"><p>Nenhum catalogo cadastrado. Crie seu primeiro catalogo digital para compartilhar na Vitrine Publica!</p></div>`
+      : `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1rem;">
+        ${state.catalogs
+          .map((cat) => {
+            const count =
+              cat.item_count ??
+              cat.items_count ??
+              cat.product_count ??
+              (Array.isArray(cat.items) ? cat.items.length : 0);
+            const accent = safeHexAccent(cat.theme_accent);
+            return `
+              <article class="card" style="border-top:4px solid ${escapeHtml(accent)};display:flex;flex-direction:column;justify-content:space-between;gap:0.85rem;">
+                <div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.45rem;">
+                    <span class="badge ${cat.is_published ? 'badge-income' : 'badge-neutral'}">
+                      [${cat.is_published ? 'PUBLICADO' : 'RASCUNHO'}]
+                    </span>
+                    <span style="font-size:0.8rem;color:var(--text-muted);">
+                      ${cat.valid_until ? `Valido ate ${escapeHtml(formatDateBR(cat.valid_until))}` : 'Sem expiracao'}
+                    </span>
+                  </div>
+                  <h2 style="margin:0;font-size:1.12rem;">${escapeHtml(cat.title)}</h2>
+                  <div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.15rem;">
+                    Slug: <code>#vitrine/${escapeHtml(cat.slug)}</code> • ${escapeHtml(String(count))} produto(s)
+                  </div>
+                  ${
+                    cat.description
+                      ? `<p style="margin:0.5rem 0 0;font-size:0.88rem;color:var(--text-secondary);">${escapeHtml(cat.description)}</p>`
+                      : ''
+                  }
+                </div>
+
+                <div style="display:flex;flex-wrap:wrap;gap:0.45rem;padding-top:0.75rem;border-top:1px solid var(--border-color);">
+                  ${
+                    cat.is_published
+                      ? `<a href="#vitrine/${encodeURIComponent(cat.slug)}" class="btn btn-outline btn-sm">Abrir na Vitrine</a>`
+                      : ''
+                  }
+                  <button type="button" class="btn btn-secondary btn-sm" data-copy-cat-link="${escapeHtml(cat.slug)}">Copiar Link</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-edit-cat="${escapeHtml(cat.id)}">Editar</button>
+                  <button type="button" class="btn btn-danger btn-sm" data-del-cat="${escapeHtml(cat.id)}">Excluir</button>
+                </div>
+              </article>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+
+  main.innerHTML = `
+    <div class="page-header">
+      <div class="page-title-group">
+        <h1>Gestao de Catalogos</h1>
+        <p>Monte vitrines tematicas com precos promocionais e compartilhe o link direto com seus clientes.</p>
+      </div>
+      <div class="page-actions">
+        <a href="#vitrine" class="btn btn-outline">Ver Vitrine Publica</a>
+        <button type="button" id="btn-new-catalog" class="btn btn-primary">+ Novo Catalogo</button>
+      </div>
+    </div>
+
+    ${listHtml}
+  `;
+
+  qs('#btn-new-catalog', main)?.addEventListener('click', () => {
+    openCatalogModal(null);
+  });
+
+  qsa('[data-copy-cat-link]', main).forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const slug = btn.getAttribute('data-copy-cat-link');
+      const fullUrl = `${window.location.origin}/#vitrine/${encodeURIComponent(slug)}`;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(fullUrl);
+        }
+        showToast(`Link copiado: ${fullUrl}`, 'success');
+      } catch {
+        showToast(`Link publico: ${fullUrl}`, 'info');
+      }
+    });
+  });
+
+  qsa('[data-edit-cat]', main).forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-edit-cat');
+      btn.disabled = true;
+      try {
+        const detail = await api.getCatalog(id);
+        const fullCat = unwrapEntity(detail, ['catalog']) || {};
+        if (Array.isArray(detail?.items) && !Array.isArray(fullCat.items)) {
+          fullCat.items = detail.items;
+        }
+        openCatalogModal(fullCat);
+      } catch (err) {
+        showToast(`Erro ao carregar catalogo: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  qsa('[data-del-cat]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-del-cat');
+      const cat = state.catalogs.find((x) => String(x.id) === String(id));
+      openConfirmDeleteModal({
+        title: 'Excluir Catalogo',
+        description: `Deseja realmente excluir o catalogo "${cat?.title || id}"?`,
+        onConfirm: async () => {
+          await api.deleteCatalog(id);
+          showToast('Catalogo excluido com sucesso.', 'success');
+          renderCatalogsView();
+        },
+      });
+    });
+  });
+}
+
+function openCatalogModal(catalog = null) {
+  const isEdit = Boolean(catalog?.id);
+  const existingItems = new Map();
+  if (Array.isArray(catalog?.items)) {
+    for (const item of catalog.items) {
+      const pid = String(item.product_id || item.id);
+      existingItems.set(pid, {
+        custom_price:
+          item.custom_price !== null && item.custom_price !== undefined
+            ? String(item.custom_price)
+            : '',
+        featured: Boolean(item.featured),
+      });
+    }
+  }
+
+  const activeProducts = state.products.filter(
+    (p) => p.is_active !== false || existingItems.has(String(p.id)),
+  );
+
+  const selectorRowsHtml =
+    activeProducts.length === 0
+      ? `<div style="padding:1rem;color:var(--text-muted);font-size:0.88rem;">Nenhum produto cadastrado. Cadastre produtos na aba Produtos primeiro.</div>`
+      : activeProducts
+          .map((p) => {
+            const pid = String(p.id);
+            const saved = existingItems.get(pid);
+            const checked = Boolean(saved);
+            return `
+              <div class="catalog-selector-item" data-cat-prod-row="${escapeHtml(pid)}">
+                <label class="checkbox-row" style="min-height:36px;">
+                  <input type="checkbox" data-cat-include="${escapeHtml(pid)}" ${checked ? 'checked' : ''}>
+                  <span>
+                    <strong>${escapeHtml(p.name)}</strong>
+                    <small style="display:block;color:var(--text-muted);">Padrao: ${escapeHtml(formatCurrency(p.sale_price))} / ${escapeHtml(p.unit || 'UN')}</small>
+                  </span>
+                </label>
+                <div>
+                  <input type="number" step="0.01" min="0" data-cat-price="${escapeHtml(pid)}" placeholder="Preco promo (opcional)" value="${escapeHtml(saved?.custom_price || '')}" aria-label="Preco promocional de ${escapeHtml(p.name)}">
+                </div>
+                <label class="checkbox-row" style="min-height:36px;">
+                  <input type="checkbox" data-cat-featured="${escapeHtml(pid)}" ${saved?.featured ? 'checked' : ''}>
+                  <span>Destaque</span>
+                </label>
+              </div>
+            `;
+          })
+          .join('');
+
+  const validDate = catalog?.valid_until ? String(catalog.valid_until).slice(0, 10) : '';
+
+  const html = `
+    <form id="modal-catalog-form" class="form-grid">
+      <div id="cat-form-error" class="alert-banner alert-error hidden"></div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="cat-title">Titulo do Catalogo</label>
+          <input type="text" id="cat-title" required maxlength="160" value="${escapeHtml(catalog?.title || '')}" placeholder="Ex: Colecao Inverno Aconchegante" autofocus>
+        </div>
+        <div>
+          <label for="cat-slug">Slug da URL Publica</label>
+          <input type="text" id="cat-slug" required maxlength="120" value="${escapeHtml(catalog?.slug || '')}" placeholder="colecao-inverno-aconchegante">
+        </div>
+      </div>
+
+      <div>
+        <label for="cat-desc">Apresentacao do Catalogo</label>
+        <textarea id="cat-desc" rows="2" placeholder="Mensagem de boas-vindas para os clientes na vitrine...">${escapeHtml(catalog?.description || '')}</textarea>
+      </div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="cat-accent">Cor de Destaque da Vitrine</label>
+          <select id="cat-accent">
+            <option value="#B45309" ${safeHexAccent(catalog?.theme_accent) === '#B45309' ? 'selected' : ''}>Ambar Dourado Doce Luz (#B45309)</option>
+            <option value="#92400E" ${safeHexAccent(catalog?.theme_accent) === '#92400E' ? 'selected' : ''}>Caramelo Tostado (#92400E)</option>
+            <option value="#15803D" ${safeHexAccent(catalog?.theme_accent) === '#15803D' ? 'selected' : ''}>Verde Botanico (#15803D)</option>
+            <option value="#9F1239" ${safeHexAccent(catalog?.theme_accent) === '#9F1239' ? 'selected' : ''}>Framboesa Especial (#9F1239)</option>
+            <option value="#1E3A8A" ${safeHexAccent(catalog?.theme_accent) === '#1E3A8A' ? 'selected' : ''}>Azul Noite Sereno (#1E3A8A)</option>
+          </select>
+        </div>
+        <div>
+          <label for="cat-valid">Valido Ate (Opcional)</label>
+          <input type="date" id="cat-valid" value="${escapeHtml(validDate)}">
+        </div>
+      </div>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="cat-published" ${catalog?.is_published !== false ? 'checked' : ''}>
+        <span>Publicar imediatamente na Vitrine Publica (#vitrine)</span>
+      </label>
+
+      <div>
+        <span class="field-label">Produtos deste Catalogo (selecione itens, preco promocional opcional e destaque)</span>
+        <div class="catalog-selector-list">
+          ${selectorRowsHtml}
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" data-close-modal>Cancelar</button>
+        <button type="submit" id="btn-save-cat" class="btn btn-primary">
+          ${isEdit ? 'Salvar Catalogo' : 'Criar Catalogo'}
+        </button>
+      </div>
+    </form>
+  `;
+
+  openModal(isEdit ? 'Editar Catalogo Digital' : 'Novo Catalogo Digital', html, (container) => {
+    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+    const titleInp = qs('#cat-title', container);
+    const slugInp = qs('#cat-slug', container);
+    let slugManuallyEdited = isEdit;
+
+    slugInp?.addEventListener('input', () => {
+      slugManuallyEdited = true;
+    });
+
+    titleInp?.addEventListener('input', () => {
+      if (!slugManuallyEdited && slugInp) {
+        slugInp.value = slugifyCatalog(titleInp.value);
+      }
+    });
+
+    qs('#modal-catalog-form', container)?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = qs('#btn-save-cat', container);
+      const errBox = qs('#cat-form-error', container);
+      errBox?.classList.add('hidden');
+      saveBtn.disabled = true;
+
+      const selectedItems = [];
+      qsa('[data-cat-prod-row]', container).forEach((row) => {
+        const pid = row.getAttribute('data-cat-prod-row');
+        const includeEl = qs(`[data-cat-include="${CSS.escape(pid)}"]`, row);
+        if (includeEl?.checked) {
+          const priceRaw = qs(`[data-cat-price="${CSS.escape(pid)}"]`, row)?.value.trim() || '';
+          const feat = Boolean(qs(`[data-cat-featured="${CSS.escape(pid)}"]`, row)?.checked);
+          selectedItems.push({
+            product_id: pid,
+            custom_price: priceRaw !== '' ? Number(priceRaw) : null,
+            featured: feat,
+            sort_order: selectedItems.length,
+          });
+        }
+      });
+
+      const payload = {
+        title: titleInp.value.trim(),
+        slug: slugifyCatalog(slugInp.value.trim() || titleInp.value.trim()),
+        description: qs('#cat-desc', container).value.trim() || null,
+        theme_accent: qs('#cat-accent', container).value,
+        valid_until: qs('#cat-valid', container).value || null,
+        is_published: Boolean(qs('#cat-published', container).checked),
+        items: selectedItems,
+      };
+
+      try {
+        if (isEdit) {
+          await api.updateCatalog(catalog.id, payload);
+          showToast('Catalogo atualizado com sucesso!', 'success');
+        } else {
+          await api.createCatalog(payload);
+          showToast('Catalogo criado com sucesso!', 'success');
+        }
+        closeModal();
+        renderCatalogsView();
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = `[ERRO] ${err.message}`;
+          errBox.classList.remove('hidden');
+        }
+        saveBtn.disabled = false;
+      }
+    });
+  });
+}
+
+/* ==========================================================================
+   Roteador Principal e Inicializacao Segura no Browser
+   ========================================================================== */
+
+async function handleRouteChange() {
+  const hasToken = Boolean(getToken());
+  const parsed = parseHashRoute(window.location.hash, hasToken);
+
+  if (parsed.view !== 'vitrine' && parsed.view !== 'login' && !hasToken) {
+    state.currentView = 'login';
+    state.currentSlug = '';
+    syncShellChrome();
+    renderLoginView();
+    return;
+  }
+
+  if (parsed.view === 'login' && hasToken) {
+    navigateTo('#painel');
+    return;
+  }
+
+  state.currentView = parsed.view;
+  state.currentSlug = parsed.slug;
+  syncShellChrome();
+
+  switch (parsed.view) {
+    case 'vitrine':
+      await renderVitrineView(parsed.slug);
+      break;
+    case 'login':
+      renderLoginView();
+      break;
+    case 'painel':
+      await renderDashboardView();
+      break;
+    case 'financeiro':
+      await renderFinancialView();
+      break;
+    case 'produtos':
+      await renderProductsView();
+      break;
+    case 'clientes':
+      await renderCustomersView();
+      break;
+    case 'catalogos':
+      await renderCatalogsView();
+      break;
+    default:
+      renderLoginView();
+  }
+}
+
+export async function initApp() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+
+  state.admin = getStoredAdmin();
+
+  /* Fallback progressivo para clique externo em <dialog closedby="any"> */
+  const dialog = qs('#app-modal');
+  if (dialog && typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
+    const isOutside = (ev, dlg) => {
+      const rect = dlg.getBoundingClientRect();
+      return (
+        ev.clientX < rect.left ||
+        ev.clientX > rect.right ||
+        ev.clientY < rect.top ||
+        ev.clientY > rect.bottom
+      );
+    };
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (ev) => {
+      pressedOutside = isOutside(ev, dialog);
+    });
+    dialog.addEventListener('pointerup', (ev) => {
+      if (pressedOutside && isOutside(ev, dialog)) {
+        closeModal();
+      }
+    });
+  }
+
+  qs('#btn-modal-close')?.addEventListener('click', closeModal);
+
+  const handleLogout = async () => {
+    await api.logout();
+    state.admin = null;
+    closeModal();
+    showToast('Sessao administrativa encerrada.', 'info');
+    navigateTo('#login');
+  };
+
+  qs('#btn-sidebar-logout')?.addEventListener('click', handleLogout);
+  qs('#btn-topbar-logout')?.addEventListener('click', handleLogout);
+
+  onUnauthorized(() => {
+    state.admin = null;
+    clearSession();
+    closeModal();
+    if (state.currentView !== 'vitrine' && state.currentView !== 'login') {
+      showToast('Sua sessao expirou. Realize login novamente.', 'error');
+      navigateTo('#login');
+    }
+  });
+
+  if (getToken()) {
+    try {
+      const me = await api.getMe();
+      if (me?.admin) {
+        state.admin = me.admin;
+      }
+    } catch {
+      // Caso 401 ocorra, onUnauthorized ja limpa a sessao automaticamente
+    }
+  }
+
+  window.addEventListener('hashchange', handleRouteChange);
+  await handleRouteChange();
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  initApp();
+}

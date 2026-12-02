@@ -1,0 +1,491 @@
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createHmac } from 'node:crypto';
+
+import { createApp } from '../src/backend/app.mjs';
+import { createMemoryStore } from '../src/backend/store.mjs';
+
+const ADMIN = { email: 'admin@teste.com.br', password: 'Admin@Teste2026', name: 'Admin Teste' };
+const SECRET = 'segredo-backend-testes-doce-luz-0123456789abcdef';
+
+async function startServer(options = {}) {
+  const store = createMemoryStore({ adminSeed: ADMIN });
+  const app = createApp({
+    store,
+    authSecret: SECRET,
+    mail: { mode: 'outbox', notifyEmail: 'pedidos@doceluzvelas.com.br' },
+    ...options,
+  });
+  const server = http.createServer(app.handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  async function call(method, path, { body, token, headers = {} } = {}) {
+    const res = await fetch(base + path, {
+      method,
+      headers: {
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...headers,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    return { status: res.status, headers: res.headers, json, text };
+  }
+
+  return { server, app, store, call, close: () => new Promise((r) => server.close(r)) };
+}
+
+describe('[BACKEND] API REST Admin', () => {
+  let ctx;
+  let token;
+
+  before(async () => {
+    ctx = await startServer();
+    const res = await ctx.call('POST', '/api/auth/login', { body: { email: ADMIN.email, password: ADMIN.password } });
+    token = res.json.token;
+  });
+  after(() => ctx.close());
+
+  it('[OK] GET /api/health responde status ok com headers de seguranca', async () => {
+    const res = await ctx.call('GET', '/api/health');
+    assert.equal(res.status, 200);
+    assert.equal(res.json.status, 'ok');
+    assert.equal(res.json.dbMode, 'migrations-only-memory-adapter');
+    assert.equal(res.headers.get('x-frame-options'), 'DENY');
+    assert.ok(res.headers.get('content-security-policy'));
+  });
+
+  it('[OK] login retorna token e rejeita senha incorreta', async () => {
+    assert.ok(token);
+    const bad = await ctx.call('POST', '/api/auth/login', { body: { email: ADMIN.email, password: 'errada' } });
+    assert.equal(bad.status, 401);
+    const me = await ctx.call('GET', '/api/auth/me', { token });
+    assert.equal(me.status, 200);
+    assert.equal(me.json.admin.email, ADMIN.email);
+  });
+
+  it('[OK] rotas protegidas exigem autenticacao', async () => {
+    for (const path of ['/api/dashboard', '/api/customers', '/api/products', '/api/orders', '/api/notifications']) {
+      const res = await ctx.call('GET', path);
+      assert.equal(res.status, 401, path);
+    }
+  });
+
+  it('[OK] CRUD de clientes com validacao', async () => {
+    const invalid = await ctx.call('POST', '/api/customers', { token, body: { name: 'A' } });
+    assert.equal(invalid.status, 400);
+    const created = await ctx.call('POST', '/api/customers', { token, body: { name: 'Cliente Novo', state: 'sp' } });
+    assert.equal(created.status, 201);
+    const id = created.json.customer.id;
+    const updated = await ctx.call('PUT', `/api/customers/${id}`, { token, body: { city: 'Campinas' } });
+    assert.equal(updated.json.customer.city, 'Campinas');
+    const removed = await ctx.call('DELETE', `/api/customers/${id}`, { token });
+    assert.equal(removed.json.deleted, true);
+    const missing = await ctx.call('GET', `/api/customers/${id}`, { token });
+    assert.equal(missing.status, 404);
+  });
+
+  it('[OK] venda rapida baixa estoque e gera lancamentos conciliados', async () => {
+    const products = (await ctx.call('GET', '/api/products', { token })).json.products;
+    const product = products.find((p) => p.stock_qty >= 2);
+    const res = await ctx.call('POST', '/api/orders', {
+      token,
+      body: { items: [{ product_id: product.id, quantity: 2 }], payment_method: 'PIX' },
+    });
+    assert.equal(res.status, 201);
+    assert.equal(res.json.entries.length, 2);
+    const after = (await ctx.call('GET', `/api/products/${product.id}`, { token })).json.product;
+    assert.equal(after.stock_qty, product.stock_qty - 2);
+
+    const tooMuch = await ctx.call('POST', '/api/orders', {
+      token,
+      body: { items: [{ product_id: product.id, quantity: 99999 }] },
+    });
+    assert.equal(tooMuch.status, 409);
+  });
+
+  it('[OK] vitrine publica nao expoe cost_price e retorna 404 para slug inexistente', async () => {
+    const list = await ctx.call('GET', '/api/public/catalogs');
+    assert.ok(list.json.catalogs.length >= 1);
+    const detail = await ctx.call('GET', `/api/public/catalogs/${list.json.catalogs[0].slug}`);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.text.includes('cost_price'), false);
+    const missing = await ctx.call('GET', '/api/public/catalogs/nao-existe');
+    assert.equal(missing.status, 404);
+  });
+
+  it('[OK] serve arquivos estaticos e bloqueia path traversal', async () => {
+    const index = await ctx.call('GET', '/');
+    assert.equal(index.status, 200);
+    assert.match(index.headers.get('content-type'), /text\/html/);
+    const js = await ctx.call('GET', '/js/app.mjs');
+    assert.match(js.headers.get('content-type'), /text\/javascript/);
+    const traversal = await ctx.call('GET', '/..%2f..%2fpackage.json');
+    assert.ok([403, 404].includes(traversal.status));
+    assert.equal(traversal.text.includes('doce-luz-erp'), false);
+    const unknownApi = await ctx.call('GET', '/api/nao-existe');
+    assert.equal(unknownApi.status, 404);
+  });
+});
+
+describe('[BACKEND] Loja Online (cadastro, pedido, e-mail e pagamento simulado)', () => {
+  let ctx;
+  let customerToken;
+  let catalog;
+  const customer = {
+    name: 'Joana Compradora',
+    email: 'joana@cliente.com.br',
+    phone: '(11) 98888-7777',
+    password: 'Joana2026x',
+  };
+
+  before(async () => {
+    ctx = await startServer();
+    const slug = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs[0].slug;
+    catalog = (await ctx.call('GET', `/api/public/catalogs/${slug}`)).json.catalog;
+  });
+  after(() => ctx.close());
+
+  it('[OK] cliente se cadastra, faz login e consulta o proprio perfil', async () => {
+    const reg = await ctx.call('POST', '/api/store/auth/register', { body: customer });
+    assert.equal(reg.status, 201);
+    assert.equal(reg.json.customer.email, customer.email);
+    assert.equal(JSON.stringify(reg.json).includes('password_hash'), false);
+
+    const dup = await ctx.call('POST', '/api/store/auth/register', { body: customer });
+    assert.equal(dup.status, 409);
+
+    const login = await ctx.call('POST', '/api/store/auth/login', {
+      body: { email: customer.email, password: customer.password },
+    });
+    assert.equal(login.status, 200);
+    customerToken = login.json.token;
+
+    const me = await ctx.call('GET', '/api/store/me', { token: customerToken });
+    assert.equal(me.json.customer.name, customer.name);
+  });
+
+  it('[OK] token de cliente nao acessa rotas administrativas', async () => {
+    const res = await ctx.call('GET', '/api/customers', { token: customerToken });
+    assert.equal(res.status, 403);
+    const noAuth = await ctx.call('POST', '/api/store/orders', { body: {} });
+    assert.equal(noAuth.status, 401);
+  });
+
+  it('[OK] pedido usa preco do catalogo, fica PENDENTE e envia e-mails com itens e quantidades', async () => {
+    const item = catalog.items[0];
+    const res = await ctx.call('POST', '/api/store/orders', {
+      token: customerToken,
+      body: {
+        catalog_slug: catalog.slug,
+        payment_method: 'PIX',
+        delivery_method: 'RETIRADA',
+        status: 'PAGO',
+        notes: 'Embalar para presente',
+        items: [{ product_id: item.product_id, quantity: 3, unit_price: 0.01 }],
+      },
+    });
+    assert.equal(res.status, 201);
+    const order = res.json.order;
+    assert.equal(order.status, 'PENDENTE');
+    assert.equal(order.channel, 'LOJA_ONLINE');
+    assert.equal(order.items[0].unit_price, item.final_price);
+    assert.equal(order.total_amount, Math.round(item.final_price * 3 * 100) / 100);
+    assert.equal(JSON.stringify(order).includes('unit_cost'), false);
+
+    const outbox = ctx.store.listNotifications({ orderId: order.id });
+    const business = outbox.find((n) => n.event_type === 'NOVO_PEDIDO');
+    assert.ok(business);
+    assert.equal(business.recipient, 'pedidos@doceluzvelas.com.br');
+    assert.ok(business.body.includes(`3 x ${item.name}`));
+    assert.match(business.body, /Embalar para presente/);
+    assert.ok(outbox.find((n) => n.event_type === 'CONFIRMACAO_PEDIDO' && n.recipient === customer.email));
+
+    const mine = await ctx.call('GET', '/api/store/orders', { token: customerToken });
+    assert.equal(mine.json.orders.length, 1);
+  });
+
+  it('[OK] pagamento simulado recusa cartao final 0002 e aprova PIX, conciliando o financeiro', async () => {
+    const orderId = (await ctx.call('GET', '/api/store/orders', { token: customerToken })).json.orders[0].id;
+
+    const declined = await ctx.call('POST', `/api/store/orders/${orderId}/pay`, {
+      token: customerToken,
+      body: {
+        method: 'CARTAO_CREDITO',
+        card_holder: 'Joana C',
+        card_number: '4000000000000002',
+        card_expiry: '12/99',
+        card_cvv: '123',
+      },
+    });
+    assert.equal(declined.status, 200);
+    assert.equal(declined.json.payment.status, 'RECUSADO');
+    assert.equal(declined.json.order.status, 'PENDENTE');
+
+    const approved = await ctx.call('POST', `/api/store/orders/${orderId}/pay`, {
+      token: customerToken,
+      body: { method: 'PIX' },
+    });
+    assert.equal(approved.json.payment.status, 'APROVADO');
+    assert.equal(approved.json.order.status, 'PAGO');
+    assert.equal(approved.json.simulated, true);
+
+    const entries = ctx.store.listFinancialEntries({}).filter((e) => e.order_id === orderId);
+    assert.equal(entries.length, 2);
+    assert.ok(entries.every((e) => e.status === 'PAGO'));
+
+    const again = await ctx.call('POST', `/api/store/orders/${orderId}/pay`, {
+      token: customerToken,
+      body: { method: 'PIX' },
+    });
+    assert.equal(again.status, 409);
+
+    assert.ok(ctx.store.listNotifications({ orderId }).some((n) => n.event_type === 'PAGAMENTO_APROVADO'));
+  });
+
+  it('[OK] cliente nao enxerga pedidos de outra conta', async () => {
+    const other = await ctx.call('POST', '/api/store/auth/register', {
+      body: { name: 'Outro Cliente', email: 'outro@cliente.com.br', phone: '11977776666', password: 'Outro2026x' },
+    });
+    const orderId = (await ctx.call('GET', '/api/store/orders', { token: customerToken })).json.orders[0].id;
+    const res = await ctx.call('GET', `/api/store/orders/${orderId}`, { token: other.json.token });
+    assert.equal(res.status, 404);
+    const pay = await ctx.call('POST', `/api/store/orders/${orderId}/pay`, { token: other.json.token, body: {} });
+    assert.equal(pay.status, 404);
+  });
+
+  it('[OK] rejeita produto fora do catalogo publicado', async () => {
+    const products = ctx.store.listProducts({});
+    const inCatalog = new Set(catalog.items.map((i) => i.product_id));
+    const outside = products.find((p) => !inCatalog.has(p.id));
+    const res = await ctx.call('POST', '/api/store/orders', {
+      token: customerToken,
+      body: { catalog_slug: catalog.slug, items: [{ product_id: outside.id, quantity: 1 }] },
+    });
+    assert.equal(res.status, 409);
+  });
+});
+
+describe('[BACKEND] Ciclo de vida da loja, senha, LGPD e webhook', () => {
+  let ctx;
+  let adminToken;
+  let catalog;
+  const MP_SECRET = 'segredo-webhook-mp-testes';
+  const mpPayments = new Map();
+  const fakeMercadoPago = {
+    async createPreference(order) {
+      return { id: `pref-${order.id}`, initPoint: `https://mp.exemplo/checkout/${order.id}` };
+    },
+    async getPayment(id) {
+      return mpPayments.get(String(id));
+    },
+  };
+
+  async function registerAndOrder(email, quantity = 2) {
+    const reg = await ctx.call('POST', '/api/store/auth/register', {
+      body: { name: 'Cliente Ciclo', email, phone: '11955554444', password: 'Ciclo2026x', accept_terms: true },
+    });
+    assert.equal(reg.status, 201);
+    const item = catalog.items[0];
+    const res = await ctx.call('POST', '/api/store/orders', {
+      token: reg.json.token,
+      body: {
+        catalog_slug: catalog.slug,
+        payment_method: 'PIX',
+        delivery_method: 'ENTREGA',
+        delivery_address: 'Rua das Velas, 10',
+        items: [{ product_id: item.product_id, quantity }],
+      },
+    });
+    assert.equal(res.status, 201);
+    return { token: reg.json.token, order: res.json.order, productId: item.product_id, accountId: reg.json.customer.accountId };
+  }
+
+  function signWebhook(dataId, requestId, ts = Math.floor(Date.now() / 1000)) {
+    const manifest = `id:${dataId};request-id:${requestId};ts:${ts};`;
+    return `ts=${ts},v1=${createHmac('sha256', MP_SECRET).update(manifest).digest('hex')}`;
+  }
+
+  before(async () => {
+    ctx = await startServer({
+      payments: { mode: 'mercadopago', mercadoPago: fakeMercadoPago, webhookSecret: MP_SECRET },
+      orderExpiryMinutes: 30,
+      loginRateLimit: { windowMs: 60000, maxRequests: 100 },
+    });
+    const login = await ctx.call('POST', '/api/auth/login', { body: { email: ADMIN.email, password: ADMIN.password } });
+    adminToken = login.json.token;
+    const slug = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs[0].slug;
+    catalog = (await ctx.call('GET', `/api/public/catalogs/${slug}`)).json.catalog;
+  });
+  after(() => ctx.close());
+
+  it('[OK] cadastro com aceite registra consentimento LGPD e rejeita aceite falso', async () => {
+    const bad = await ctx.call('POST', '/api/store/auth/register', {
+      body: { name: 'Sem Aceite', email: 'semaceite@cliente.com.br', phone: '11955554444', password: 'Ciclo2026x', accept_terms: false },
+    });
+    assert.equal(bad.status, 400);
+    const { token } = await registerAndOrder('consent@cliente.com.br', 1);
+    const exp = await ctx.call('GET', '/api/store/me/export', { token });
+    assert.equal(exp.status, 200);
+    assert.ok(exp.json.export.consents.some((c) => c.purpose === 'TERMOS_E_PRIVACIDADE' && c.granted === true));
+    assert.equal(exp.json.export.orders.length, 1);
+    assert.equal(JSON.stringify(exp.json).includes('password_hash'), false);
+  });
+
+  it('[OK] admin lista pedidos online, atualiza status e cancela devolvendo estoque', async () => {
+    const { order, productId } = await registerAndOrder('admin-fluxo@cliente.com.br', 2);
+    const stockBefore = ctx.store.getProductById(productId).stock_qty;
+
+    const denied = await ctx.call('GET', '/api/admin/store-orders');
+    assert.equal(denied.status, 401);
+
+    const list = await ctx.call('GET', '/api/admin/store-orders', { token: adminToken });
+    const found = list.json.orders.find((o) => o.id === order.id);
+    assert.equal(found.fulfillment_status, 'RECEBIDO');
+    assert.equal(found.customer_email, 'admin-fluxo@cliente.com.br');
+
+    const upd = await ctx.call('PUT', `/api/admin/store-orders/${order.id}/status`, {
+      token: adminToken,
+      body: { status: 'EM_PREPARO', note: 'Separando velas' },
+    });
+    assert.equal(upd.status, 200);
+    assert.equal(upd.json.order.fulfillment_status, 'EM_PREPARO');
+    assert.ok(ctx.store.listNotifications({ orderId: order.id }).some((n) => n.event_type === 'STATUS_PEDIDO'));
+
+    const invalid = await ctx.call('PUT', `/api/admin/store-orders/${order.id}/status`, {
+      token: adminToken,
+      body: { status: 'VOANDO' },
+    });
+    assert.equal(invalid.status, 400);
+
+    const cancel = await ctx.call('POST', `/api/admin/store-orders/${order.id}/cancel`, {
+      token: adminToken,
+      body: { reason: 'Cliente desistiu' },
+    });
+    assert.equal(cancel.status, 200);
+    assert.equal(cancel.json.order.status, 'CANCELADO');
+    assert.equal(ctx.store.getProductById(productId).stock_qty, stockBefore + 2);
+    const entries = ctx.store.listFinancialEntries({}).filter((e) => e.order_id === order.id);
+    assert.ok(entries.every((e) => e.status === 'CANCELADO'));
+
+    const twice = await ctx.call('POST', `/api/admin/store-orders/${order.id}/cancel`, { token: adminToken, body: {} });
+    assert.equal(twice.status, 409);
+  });
+
+  it('[OK] rotina de expiracao cancela pedidos pendentes antigos', async () => {
+    const { order, productId } = await registerAndOrder('expira@cliente.com.br', 1);
+    const stockBefore = ctx.store.getProductById(productId).stock_qty;
+    const none = await ctx.app.runOrderExpiry(30, new Date());
+    assert.equal(none.some((o) => o.id === order.id), false);
+    const expired = await ctx.app.runOrderExpiry(30, new Date(Date.now() + 31 * 60 * 1000));
+    assert.ok(expired.some((o) => o.id === order.id));
+    const returned = expired.flatMap((o) => o.items).filter((i) => i.product_id === productId).reduce((acc, i) => acc + i.quantity, 0);
+    assert.ok(returned >= 1);
+    assert.equal(ctx.store.getProductById(productId).stock_qty, stockBefore + returned);
+    assert.ok(ctx.store.listNotifications({ orderId: order.id }).some((n) => n.event_type === 'PEDIDO_CANCELADO'));
+  });
+
+  it('[OK] recuperacao de senha com token de uso unico e resposta neutra', async () => {
+    await registerAndOrder('senha@cliente.com.br', 1);
+    const unknown = await ctx.call('POST', '/api/store/auth/forgot-password', { body: { email: 'ninguem@cliente.com.br' } });
+    assert.equal(unknown.status, 200);
+    const res = await ctx.call('POST', '/api/store/auth/forgot-password', { body: { email: 'senha@cliente.com.br' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.message, unknown.json.message);
+
+    const mail = ctx.store.listNotifications({}).find((n) => n.event_type === 'RECUPERACAO_SENHA' && n.recipient === 'senha@cliente.com.br');
+    const token = /reset=([a-f0-9]{64})/.exec(mail.body)[1];
+
+    const weak = await ctx.call('POST', '/api/store/auth/reset-password', { body: { token, password: 'curta' } });
+    assert.equal(weak.status, 400);
+    const ok = await ctx.call('POST', '/api/store/auth/reset-password', { body: { token, password: 'NovaSenha2026' } });
+    assert.equal(ok.status, 200);
+    assert.ok(ok.json.token);
+    const reuse = await ctx.call('POST', '/api/store/auth/reset-password', { body: { token, password: 'OutraSenha2026' } });
+    assert.equal(reuse.status, 400);
+
+    const oldLogin = await ctx.call('POST', '/api/store/auth/login', { body: { email: 'senha@cliente.com.br', password: 'Ciclo2026x' } });
+    assert.equal(oldLogin.status, 401);
+    const newLogin = await ctx.call('POST', '/api/store/auth/login', { body: { email: 'senha@cliente.com.br', password: 'NovaSenha2026' } });
+    assert.equal(newLogin.status, 200);
+  });
+
+  it('[OK] exclusao de conta LGPD exige senha, anonimiza dados e bloqueia login', async () => {
+    const { token, order } = await registerAndOrder('excluir@cliente.com.br', 1);
+    const wrong = await ctx.call('DELETE', '/api/store/me', { token, body: { password: 'errada123', confirm: 'EXCLUIR' } });
+    assert.equal(wrong.status, 401);
+    const noConfirm = await ctx.call('DELETE', '/api/store/me', { token, body: { password: 'Ciclo2026x' } });
+    assert.equal(noConfirm.status, 400);
+    const del = await ctx.call('DELETE', '/api/store/me', { token, body: { password: 'Ciclo2026x', confirm: 'EXCLUIR' } });
+    assert.equal(del.status, 200);
+    assert.equal(del.json.deleted, true);
+
+    const me = await ctx.call('GET', '/api/store/me', { token });
+    assert.equal(me.status, 401);
+    const login = await ctx.call('POST', '/api/store/auth/login', { body: { email: 'excluir@cliente.com.br', password: 'Ciclo2026x' } });
+    assert.equal(login.status, 401);
+    const adminView = ctx.store.getStoreOrderAdmin(order.id);
+    assert.equal(adminView.status, 'CANCELADO');
+    assert.equal(adminView.customer_name, 'Cliente removido (LGPD)');
+  });
+
+  it('[OK] modo Mercado Pago retorna link de checkout e webhook assinado aprova o pedido', async () => {
+    const { token, order } = await registerAndOrder('mp@cliente.com.br', 1);
+    const pay = await ctx.call('POST', `/api/store/orders/${order.id}/pay`, { token, body: {} });
+    assert.equal(pay.status, 200);
+    assert.equal(pay.json.simulated, false);
+    assert.match(pay.json.redirectUrl, /^https:\/\/mp\.exemplo\/checkout\//);
+
+    mpPayments.set('9001', {
+      id: 9001,
+      status: 'approved',
+      payment_type_id: 'pix',
+      external_reference: order.id,
+      transaction_amount: order.total_amount,
+    });
+    const path = '/api/payments/webhook/mercadopago?data.id=9001&type=payment';
+    const badSig = await ctx.call('POST', path, {
+      body: { type: 'payment', data: { id: '9001' } },
+      headers: { 'x-signature': 'ts=1,v1=' + '0'.repeat(64), 'x-request-id': 'req-1' },
+    });
+    assert.equal(badSig.status, 401);
+
+    const hook = await ctx.call('POST', path, {
+      body: { type: 'payment', data: { id: '9001' } },
+      headers: { 'x-signature': signWebhook('9001', 'req-2'), 'x-request-id': 'req-2' },
+    });
+    assert.equal(hook.status, 200);
+    assert.equal(hook.json.duplicate, false);
+
+    const view = await ctx.call('GET', `/api/store/orders/${order.id}`, { token });
+    assert.equal(view.json.order.status, 'PAGO');
+    assert.equal(view.json.order.payment_status, 'APROVADO');
+
+    const replay = await ctx.call('POST', path, {
+      body: { type: 'payment', data: { id: '9001' } },
+      headers: { 'x-signature': signWebhook('9001', 'req-3'), 'x-request-id': 'req-3' },
+    });
+    assert.equal(replay.json.duplicate, true);
+    const approvals = ctx.store.listNotifications({ orderId: order.id }).filter((n) => n.event_type === 'PAGAMENTO_APROVADO');
+    assert.equal(approvals.length, 1);
+  });
+
+  it('[OK] snapshot exporta e reimporta o estado completo (base da persistencia PostgreSQL)', () => {
+    const snapshot = ctx.store.exportSnapshot();
+    const clone = createMemoryStore({ seedDemo: false, adminSeed: ADMIN });
+    clone.importSnapshot(snapshot);
+    assert.equal(clone.listStoreOrdersAdmin({}).length, ctx.store.listStoreOrdersAdmin({}).length);
+    assert.equal(clone.listOrders({}).length, ctx.store.listOrders({}).length);
+    assert.deepEqual(clone.exportSnapshot().order_status_history, snapshot.order_status_history);
+  });
+});

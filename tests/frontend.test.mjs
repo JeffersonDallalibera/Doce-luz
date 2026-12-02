@@ -1,0 +1,367 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  calcProfitMargin,
+  escapeHtml,
+  formatClassificationLabel,
+  formatCurrency,
+  formatDateBR,
+  formatMonthShort,
+  formatPercent,
+  slugifyCatalog,
+} from '../src/frontend/js/formatters.mjs';
+
+import {
+  renderClassificationBreakdownSvg,
+  renderMonthlyComparisonSvg,
+} from '../src/frontend/js/charts.mjs';
+
+import {
+  TOKEN_STORAGE_KEY,
+  api,
+  clearSession,
+  getToken,
+  onUnauthorized,
+  setToken,
+} from '../src/frontend/js/api.mjs';
+
+import {
+  SUPPORTED_VIEWS,
+  parseRouteHash,
+} from '../src/frontend/js/app.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const FRONTEND_DIR = path.resolve(__dirname, '../src/frontend');
+
+const EMOJI_REGEX = /\p{Extended_Pictographic}|[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+
+function listFilesRecursive(dirPath) {
+  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const fullPath = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listFilesRecursive(fullPath));
+    } else {
+      files.push(fullPath);
+    }
+  }
+  return files;
+}
+
+test('[FRONTEND] formatters.mjs - formatCurrency, formatPercent e formatDateBR', () => {
+  assert.equal(formatCurrency(1234.56), 'R$ 1.234,56');
+  assert.equal(formatCurrency(0), 'R$ 0,00');
+  assert.equal(formatCurrency(-0), 'R$ 0,00');
+  assert.equal(formatCurrency(null), 'R$ 0,00');
+  assert.equal(formatCurrency(Number.NaN), 'R$ 0,00');
+  assert.equal(formatCurrency('89.9'), 'R$ 89,90');
+
+  assert.equal(formatPercent(12.5), '12,5%');
+  assert.equal(formatPercent(0), '0,0%');
+  assert.equal(formatPercent(undefined), '0,0%');
+  assert.equal(formatPercent(33.36), '33,4%');
+
+  assert.equal(formatDateBR('2026-12-02'), '02/12/2026');
+  assert.equal(formatDateBR('2026-05-19T14:30:00.000Z'), '19/05/2026');
+  assert.equal(formatDateBR(''), '-');
+  assert.equal(formatDateBR('data-invalida'), '-');
+
+  assert.equal(formatMonthShort('2026-12'), 'Dez/26');
+  assert.equal(formatClassificationLabel('CUSTO_VARIAVEL'), 'Custo Variavel');
+});
+
+test('[FRONTEND] formatters.mjs - calcProfitMargin, slugifyCatalog e escapeHtml anti-XSS', () => {
+  assert.deepEqual(calcProfitMargin(12, 20), {
+    profitAmount: 8,
+    marginPct: 40,
+  });
+
+  assert.deepEqual(calcProfitMargin(15.5, 0), {
+    profitAmount: -15.5,
+    marginPct: 0,
+  });
+
+  assert.equal(
+    slugifyCatalog('Catálogo Especial de Páscoa & Natal 2026!'),
+    'catalogo-especial-de-pascoa-natal-2026',
+  );
+  assert.equal(slugifyCatalog('  ---Doce Luz Gourmet---  '), 'doce-luz-gourmet');
+  assert.equal(slugifyCatalog(''), '');
+
+  const xssPayload = `<script>alert("XSS")</script><img src=x onerror='steal()'>&`;
+  const escaped = escapeHtml(xssPayload);
+  assert.ok(!escaped.includes('<script>'));
+  assert.ok(!escaped.includes('<img'));
+  assert.equal(
+    escaped,
+    '&lt;script&gt;alert(&quot;XSS&quot;)&lt;/script&gt;&lt;img src=x onerror=&#39;steal()&#39;&gt;&amp;',
+  );
+});
+
+test('[FRONTEND] charts.mjs - renderMonthlyComparisonSvg com dados reais e lista vazia', () => {
+  const emptySvg = renderMonthlyComparisonSvg([]);
+  assert.ok(emptySvg.startsWith('<svg'));
+  assert.ok(emptySvg.endsWith('</svg>'));
+  assert.match(emptySvg, /viewBox="0 0 640 276"/);
+  assert.match(emptySvg, /role="img"/);
+  assert.match(emptySvg, /aria-label="/);
+  assert.match(emptySvg, /Sem movimentacoes financeiras/i);
+
+  const realSvg = renderMonthlyComparisonSvg([
+    { month: '2026-10', entradas: 4200.5, saidas: 1800.25, saldo: 2400.25 },
+    { month: '2026-11', entradas: 5600, saidas: 2100, saldo: 3500 },
+    { month: '2026-12', entradas: 7850, saidas: 2950, saldo: 4900 },
+  ]);
+  assert.ok(realSvg.startsWith('<svg'));
+  assert.ok(realSvg.endsWith('</svg>'));
+  assert.match(realSvg, /role="img"/);
+  assert.match(realSvg, /aria-label="Grafico comparativo mensal de entradas e saidas"/);
+  assert.match(realSvg, /Out\/26/);
+  assert.match(realSvg, /Nov\/26/);
+  assert.match(realSvg, /Dez\/26/);
+  assert.match(realSvg, /#15803D/);
+  assert.match(realSvg, /#B91C1C/);
+
+  const xssSvg = renderMonthlyComparisonSvg([
+    { month: '<script>bad()</script>', entradas: 100, saidas: 50 },
+  ]);
+  assert.ok(!xssSvg.includes('<script>'));
+});
+
+test('[FRONTEND] charts.mjs - renderClassificationBreakdownSvg com dados reais e lista vazia', () => {
+  const emptyBreakdown = renderClassificationBreakdownSvg([]);
+  assert.ok(emptyBreakdown.startsWith('<svg'));
+  assert.ok(emptyBreakdown.endsWith('</svg>'));
+  assert.match(emptyBreakdown, /role="img"/);
+  assert.match(emptyBreakdown, /aria-label="/);
+  assert.match(emptyBreakdown, /Nenhuma classificacao movimentada/i);
+
+  const realBreakdown = renderClassificationBreakdownSvg([
+    { classification: 'FATURAMENTO', total: 8000 },
+    { classification: 'CUSTO_VARIAVEL', total: 2500 },
+    { classification: 'CUSTO_FIXO', total: 1200 },
+    { classification: 'DESPESA_OPERACIONAL', total: 300 },
+  ]);
+  assert.ok(realBreakdown.startsWith('<svg'));
+  assert.ok(realBreakdown.endsWith('</svg>'));
+  assert.match(realBreakdown, /viewBox="0 0 560 /);
+  assert.match(realBreakdown, /Faturamento/);
+  assert.match(realBreakdown, /Custo Variavel/);
+  assert.match(realBreakdown, /Custo Fixo/);
+  assert.match(realBreakdown, /Despesa Operacional/);
+  assert.match(realBreakdown, /R\$ 8\.000,00/);
+});
+
+test('[FRONTEND] api.mjs - cobertura completa de endpoints, Bearer token e auto-logout em 401', async () => {
+  assert.equal(TOKEN_STORAGE_KEY, 'doceluz_admin_token');
+
+  const expectedMethods = [
+    'login',
+    'logout',
+    'getMe',
+    'getDashboard',
+    'getFinancialEntries',
+    'createFinancialEntry',
+    'updateFinancialEntry',
+    'deleteFinancialEntry',
+    'getOrders',
+    'createOrder',
+    'getCustomers',
+    'createCustomer',
+    'updateCustomer',
+    'deleteCustomer',
+    'getProducts',
+    'createProduct',
+    'updateProduct',
+    'deleteProduct',
+    'getCatalogs',
+    'getCatalog',
+    'createCatalog',
+    'updateCatalog',
+    'deleteCatalog',
+    'getPublicCatalogs',
+    'getPublicCatalogBySlug',
+  ];
+
+  for (const methodName of expectedMethods) {
+    assert.equal(
+      typeof api[methodName],
+      'function',
+      `Metodo obrigatorio ausente em api.mjs: ${methodName}`,
+    );
+  }
+
+  const originalFetch = globalThis.fetch;
+  const capturedCalls = [];
+  let unauthorizedCalled = false;
+
+  onUnauthorized(() => {
+    unauthorizedCalled = true;
+  });
+
+  try {
+    clearSession();
+    assert.equal(getToken(), null);
+
+    globalThis.fetch = async (url, options = {}) => {
+      capturedCalls.push({ url, options });
+
+      if (url === '/api/auth/login') {
+        return new Response(
+          JSON.stringify({
+            token: 'token-homolog-123',
+            admin: { id: 'adm-1', name: 'Admin Doce Luz', email: 'admin@doceluz.com.br', role: 'ADMIN' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url.startsWith('/api/public/catalogs')) {
+        return new Response(JSON.stringify({ catalogs: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      if (url.startsWith('/api/dashboard')) {
+        return new Response(JSON.stringify({ kpis: { saldoLiquido: 500 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      if (url.startsWith('/api/customers')) {
+        return new Response(JSON.stringify({ error: 'Token expirado' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    await api.login({ email: 'admin@doceluz.com.br', password: 'secret' });
+    assert.equal(getToken(), 'token-homolog-123');
+
+    await api.getDashboard({ from: '2026-01-01', to: '2026-12-31' });
+    const dashCall = capturedCalls.find((c) => c.url.startsWith('/api/dashboard'));
+    assert.ok(dashCall);
+    assert.equal(dashCall.options.headers.Authorization, 'Bearer token-homolog-123');
+
+    await api.getPublicCatalogs();
+    const pubCall = capturedCalls.find((c) => c.url === '/api/public/catalogs');
+    assert.ok(pubCall);
+    assert.equal(pubCall.options.headers.Authorization, undefined);
+
+    await assert.rejects(() => api.getCustomers(), /Token expirado/);
+    assert.equal(getToken(), null, 'Token deve ser removido automaticamente em HTTP 401');
+    assert.equal(unauthorizedCalled, true, 'Callback onUnauthorized deve ser acionado em HTTP 401');
+  } finally {
+    setToken(null);
+    onUnauthorized(null);
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('[FRONTEND] index.html e manifest.json - Mobile-First, CSP sem script inline e acessibilidade', () => {
+  const htmlPath = path.join(FRONTEND_DIR, 'index.html');
+  const manifestPath = path.join(FRONTEND_DIR, 'manifest.json');
+
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  const manifestRaw = fs.readFileSync(manifestPath, 'utf8');
+  const manifest = JSON.parse(manifestRaw);
+
+  assert.equal(manifest.display, 'standalone');
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.theme_color.toUpperCase(), '#B45309');
+  assert.equal(manifest.background_color.toUpperCase(), '#FAF7F2');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 1);
+
+  assert.match(
+    html,
+    /<meta\s+name="viewport"\s+content="width=device-width,\s*initial-scale=1,\s*viewport-fit=cover"\s*\/?>/i,
+  );
+  assert.match(html, /<meta\s+name="theme-color"\s+content="#B45309"\s*\/?>/i);
+  assert.match(html, /<link\s+rel="manifest"\s+href="\/manifest\.json"\s*\/?>/i);
+  assert.match(html, /<script\s+type="module"\s+src="\/js\/app\.mjs"><\/script>/i);
+
+  // Garante conformidade com Content-Security-Policy (script-src 'self', zero scripts inline ou handlers inline)
+  const scriptTags = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  assert.equal(scriptTags.length, 1, 'Deve existir apenas 1 tag script externa modular');
+  assert.equal(scriptTags[0][2].trim(), '', 'Nao deve haver JavaScript inline dentro de <script>');
+  assert.doesNotMatch(html, /\son(?:click|submit|change|input|load|error)\s*=/i);
+
+  // Verifica navegacao mobile (.bottom-nav com 5 secoes) e desktop (.sidebar)
+  assert.match(html, /class="bottom-nav"/);
+  assert.match(html, /class="sidebar"/);
+  const bottomNavMatches = [...html.matchAll(/class="bottom-nav__item"/g)];
+  assert.equal(bottomNavMatches.length, 5, 'A .bottom-nav deve conter 5 itens ergonomicos');
+});
+
+test('[FRONTEND] styles.css e app.mjs - Design System Mobile-First, breakpoints e 7 views SPA', () => {
+  const css = fs.readFileSync(path.join(FRONTEND_DIR, 'css/styles.css'), 'utf8');
+  const appJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/app.mjs'), 'utf8');
+
+  assert.match(css, /#FAF7F2/i);
+  assert.match(css, /#1E1B18/i);
+  assert.match(css, /#B45309/i);
+  assert.match(css, /#15803D/i);
+  assert.match(css, /#B91C1C/i);
+  assert.match(css, /\.bottom-nav\b/);
+  assert.match(css, /\.sidebar\b/);
+  assert.match(css, /@media\s*\(\s*min-width:\s*768px\s*\)/);
+  assert.match(css, /@media\s*\(\s*min-width:\s*1120px\s*\)/);
+  assert.match(css, /font-size:\s*16px/);
+  assert.match(css, /min-height:\s*(44|48|54)px/);
+
+  for (const requiredView of ['painel', 'financeiro', 'produtos', 'clientes', 'catalogos', 'vitrine', 'login']) {
+    assert.ok(SUPPORTED_VIEWS.includes(requiredView), `View ausente em SUPPORTED_VIEWS: ${requiredView}`);
+    assert.ok(appJs.includes(requiredView), `Referencia de view ausente em app.mjs: ${requiredView}`);
+  }
+
+  assert.deepEqual(parseRouteHash('#vitrine'), {
+    view: 'vitrine',
+    slug: null,
+    isPublic: true,
+  });
+  assert.deepEqual(parseRouteHash('#vitrine/especial-pascoa'), {
+    view: 'vitrine',
+    slug: 'especial-pascoa',
+    isPublic: true,
+  });
+  assert.deepEqual(parseRouteHash('#login'), {
+    view: 'login',
+    slug: null,
+    isPublic: true,
+  });
+  assert.deepEqual(parseRouteHash('#financeiro'), {
+    view: 'financeiro',
+    slug: null,
+    isPublic: false,
+  });
+});
+
+test('[FRONTEND] Auditoria estrita ZERO EMOJIS em todos os arquivos de src/frontend/ e tests/frontend.test.mjs', () => {
+  const allFrontendFiles = listFilesRecursive(FRONTEND_DIR);
+  assert.ok(allFrontendFiles.length >= 7, 'Todos os 7 arquivos do frontend devem estar presentes');
+
+  const filesToAudit = [...allFrontendFiles, __filename];
+  for (const filePath of filesToAudit) {
+    const content = fs.readFileSync(filePath, 'utf8');
+    const relative = path.relative(path.resolve(__dirname, '..'), filePath);
+    assert.equal(
+      EMOJI_REGEX.test(content),
+      false,
+      `[ERRO] Emoji proibido detectado no arquivo: ${relative}`,
+    );
+  }
+});

@@ -1,0 +1,2723 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { hashPassword, verifyPassword } from './security/crypto.mjs';
+
+/**
+ * Erro de dominio do repositorio com codigo HTTP semantico (400, 404, 409).
+ */
+export class StoreError extends Error {
+  constructor(message, statusCode = 400, code = 'STORE_ERROR') {
+    super(message);
+    this.name = 'StoreError';
+    this.statusCode = statusCode;
+    this.status = statusCode;
+    this.code = code;
+  }
+}
+
+export function roundMoney(value) {
+  const num = Number(value) || 0;
+  const rounded = Math.round((num + Math.sign(num || 1) * Number.EPSILON) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function roundQty(value) {
+  const num = Number(value) || 0;
+  const rounded = Math.round((num + Math.sign(num || 1) * Number.EPSILON) * 1000) / 1000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function cloneRecord(obj) {
+  if (obj === null || typeof obj !== 'object') {
+    return obj;
+  }
+  return structuredClone(obj);
+}
+
+function formatOffsetDate(monthsOffset = 0, day = 10) {
+  const now = new Date();
+  const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + monthsOffset, 1));
+  const year = target.getUTCFullYear();
+  const month = target.getUTCMonth();
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const safeDay = Math.max(1, Math.min(day, lastDay));
+  const mStr = String(month + 1).padStart(2, '0');
+  const dStr = String(safeDay).padStart(2, '0');
+  return `${year}-${mStr}-${dStr}`;
+}
+
+/**
+ * Consultas parametrizadas PostgreSQL 15+ homologadas contra database/migrations/.
+ * Prontas para injecao de driver pg via DATABASE_URL sem alterar contratos da aplicacao.
+ */
+export const SQL_QUERIES = Object.freeze({
+  findAdminByEmail: `
+    SELECT id, name, email, password_hash, role, is_active, last_login_at, created_at, updated_at
+    FROM admin_users
+    WHERE LOWER(email) = LOWER($1)
+    LIMIT 1;
+  `,
+  touchAdminLastLogin: `
+    UPDATE admin_users
+    SET last_login_at = NOW(), updated_at = NOW()
+    WHERE id = $1;
+  `,
+  insertAuditLog: `
+    INSERT INTO audit_logs (id, admin_user_id, action, entity_type, entity_id, metadata, ip_address)
+    VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7);
+  `,
+  listCustomers: `
+    SELECT id, name, document, email, phone, city, state, address, notes, is_active, created_at, updated_at
+    FROM customers
+    WHERE ($1::text IS NULL OR name ILIKE '%' || $1 || '%' OR email ILIKE '%' || $1 || '%' OR document ILIKE '%' || $1 || '%')
+      AND ($2::boolean IS NULL OR is_active = $2)
+    ORDER BY name ASC;
+  `,
+  insertCustomer: `
+    INSERT INTO customers (id, name, document, email, phone, city, state, address, notes, is_active)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    RETURNING *;
+  `,
+  updateCustomer: `
+    UPDATE customers
+    SET name = $2, document = $3, email = $4, phone = $5, city = $6, state = $7,
+        address = $8, notes = $9, is_active = $10, updated_at = NOW()
+    WHERE id = $1
+    RETURNING *;
+  `,
+  deleteCustomer: `
+    DELETE FROM customers WHERE id = $1 RETURNING id;
+  `,
+  listProducts: `
+    SELECT p.*, vp.unit_margin_amount, vp.unit_margin_pct, vp.is_low_stock, vp.units_sold, vp.gross_revenue
+    FROM products p
+    LEFT JOIN vw_product_profitability vp ON vp.product_id = p.id
+    WHERE ($1::text IS NULL OR p.name ILIKE '%' || $1 || '%' OR p.sku ILIKE '%' || $1 || '%')
+      AND ($2::text IS NULL OR UPPER(p.category) = UPPER($2))
+      AND ($3::boolean IS NULL OR p.is_active = $3)
+    ORDER BY p.name ASC;
+  `,
+  insertProduct: `
+    INSERT INTO products (id, sku, name, description, category, unit, cost_price, sale_price, stock_qty, min_stock_qty, image_url, is_active)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+    RETURNING *;
+  `,
+  updateProduct: `
+    UPDATE products
+    SET sku = $2, name = $3, description = $4, category = $5, unit = $6,
+        cost_price = $7, sale_price = $8, stock_qty = $9, min_stock_qty = $10,
+        image_url = $11, is_active = $12, updated_at = NOW()
+    WHERE id = $1
+    RETURNING *;
+  `,
+  deleteProduct: `
+    DELETE FROM products WHERE id = $1 RETURNING id;
+  `,
+  listCatalogs: `
+    SELECT c.*, COUNT(ci.id)::int AS item_count
+    FROM catalogs c
+    LEFT JOIN catalog_items ci ON ci.catalog_id = c.id
+    GROUP BY c.id
+    ORDER BY c.created_at DESC;
+  `,
+  listPublicCatalogs: `
+    SELECT c.id, c.slug, c.title, c.description, c.theme_accent, c.is_published, c.valid_until,
+           c.created_at, c.updated_at,
+           COUNT(ci.id) FILTER (WHERE p.is_active = TRUE)::int AS item_count
+    FROM catalogs c
+    LEFT JOIN catalog_items ci ON ci.catalog_id = c.id
+    LEFT JOIN products p ON p.id = ci.product_id
+    WHERE c.is_published = TRUE
+    GROUP BY c.id
+    ORDER BY c.created_at DESC;
+  `,
+  getPublicCatalogItemsBySlug: `
+    SELECT ci.id, ci.catalog_id, ci.product_id, ci.custom_price, ci.featured, ci.sort_order,
+           p.sku, p.name, p.description, p.category, p.unit, p.sale_price, p.image_url,
+           COALESCE(ci.custom_price, p.sale_price)::NUMERIC(12,2) AS final_price
+    FROM catalogs c
+    JOIN catalog_items ci ON ci.catalog_id = c.id
+    JOIN products p ON p.id = ci.product_id
+    WHERE c.slug = $1 AND c.is_published = TRUE AND p.is_active = TRUE
+    ORDER BY ci.sort_order ASC, p.name ASC;
+  `,
+  listFinancialEntries: `
+    SELECT fe.*, c.name AS customer_name, o.order_number
+    FROM financial_entries fe
+    LEFT JOIN customers c ON c.id = fe.customer_id
+    LEFT JOIN orders o ON o.id = fe.order_id
+    WHERE ($1::text IS NULL OR fe.entry_type = $1)
+      AND ($2::text IS NULL OR fe.classification = $2)
+      AND ($3::text IS NULL OR fe.status = $3)
+      AND ($4::date IS NULL OR fe.competence_date >= $4)
+      AND ($5::date IS NULL OR fe.competence_date <= $5)
+      AND ($6::text IS NULL OR fe.description ILIKE '%' || $6 || '%')
+    ORDER BY fe.competence_date DESC, fe.created_at DESC;
+  `,
+  dashboardMonthlySummary: `
+    SELECT reference_month AS month,
+           faturamento_total AS faturamento,
+           custos_totais AS custos,
+           entradas_pagas AS entradas,
+           saidas_pagas AS saidas,
+           saldo_liquido AS saldo,
+           entradas_pendentes,
+           saidas_pendentes
+    FROM vw_financial_summary_monthly
+    ORDER BY reference_month ASC;
+  `,
+  lowStockProducts: `
+    SELECT product_id AS id, sku, name, category, unit, cost_price, sale_price,
+           stock_qty, min_stock_qty, is_low_stock
+    FROM vw_product_profitability
+    WHERE is_active = TRUE AND is_low_stock = TRUE
+    ORDER BY (stock_qty - min_stock_qty) ASC;
+  `,
+});
+
+const COST_CLASSIFICATIONS = new Set([
+  'CUSTO_VARIAVEL',
+  'CUSTO_FIXO',
+  'DESPESA_OPERACIONAL',
+]);
+
+/**
+ * Cria repositorio em memoria homologado contra as migrations PostgreSQL 15+.
+ * @param {{ seedDemo?: boolean, adminSeed?: { email?: string, password?: string, name?: string, role?: string } }} [options]
+ */
+export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
+  const tables = {
+    admin_users: new Map(),
+    audit_logs: [],
+    customers: new Map(),
+    products: new Map(),
+    catalogs: new Map(),
+    catalog_items: new Map(),
+    orders: new Map(),
+    order_items: new Map(),
+    financial_entries: new Map(),
+    customer_accounts: new Map(),
+    store_orders: new Map(),
+    payments: new Map(),
+    notification_outbox: [],
+    order_status_history: [],
+    password_reset_tokens: new Map(),
+    lgpd_consents: [],
+    payment_webhook_events: new Map(),
+  };
+
+  let orderSequence = 1000;
+
+  function nextOrderNumber(competenceDate) {
+    orderSequence += 1;
+    const yearPrefix =
+      typeof competenceDate === 'string' && competenceDate.length >= 4
+        ? competenceDate.slice(0, 4)
+        : String(new Date().getUTCFullYear());
+    return `DL-${yearPrefix}-${String(orderSequence).padStart(4, '0')}`;
+  }
+
+  function recordAudit({
+    adminUserId = null,
+    action,
+    entityType,
+    entityId = null,
+    metadata = {},
+    ipAddress = null,
+  }) {
+    const entry = {
+      id: randomUUID(),
+      admin_user_id: adminUserId,
+      action: String(action || 'UNKNOWN'),
+      entity_type: String(entityType || 'SYSTEM'),
+      entity_id: entityId,
+      metadata: cloneRecord(metadata || {}),
+      ip_address: ipAddress,
+      created_at: new Date().toISOString(),
+    };
+    tables.audit_logs.push(entry);
+    return cloneRecord(entry);
+  }
+
+  function sanitizeAdminPublic(adminRecord) {
+    if (!adminRecord) return null;
+    return {
+      id: adminRecord.id,
+      name: adminRecord.name,
+      email: adminRecord.email,
+      role: adminRecord.role,
+      is_active: adminRecord.is_active,
+      last_login_at: adminRecord.last_login_at,
+      created_at: adminRecord.created_at,
+      updated_at: adminRecord.updated_at,
+    };
+  }
+
+  function enrichProduct(product) {
+    const marginAmount = roundMoney(product.sale_price - product.cost_price);
+    const marginPct =
+      product.sale_price > 0
+        ? roundMoney(((product.sale_price - product.cost_price) / product.sale_price) * 100)
+        : 0;
+    const isLowStock = product.stock_qty <= product.min_stock_qty;
+
+    let unitsSold = 0;
+    let grossRevenue = 0;
+    for (const oi of tables.order_items.values()) {
+      if (oi.product_id === product.id) {
+        const order = tables.orders.get(oi.order_id);
+        if (order && order.status !== 'CANCELADO') {
+          unitsSold = roundQty(unitsSold + oi.quantity);
+          grossRevenue = roundMoney(grossRevenue + oi.line_total);
+        }
+      }
+    }
+
+    return {
+      ...cloneRecord(product),
+      unit_margin_amount: marginAmount,
+      unit_margin_pct: marginPct,
+      is_low_stock: isLowStock,
+      units_sold: unitsSold,
+      gross_revenue: grossRevenue,
+    };
+  }
+
+  function enrichFinancialEntry(entry) {
+    const customer = entry.customer_id ? tables.customers.get(entry.customer_id) : null;
+    const order = entry.order_id ? tables.orders.get(entry.order_id) : null;
+    return {
+      ...cloneRecord(entry),
+      customer_name: customer ? customer.name : null,
+      order_number: order ? order.order_number : null,
+    };
+  }
+
+  function enrichOrder(order) {
+    const customer = order.customer_id ? tables.customers.get(order.customer_id) : null;
+    const items = [];
+    for (const oi of tables.order_items.values()) {
+      if (oi.order_id === order.id) {
+        const product = tables.products.get(oi.product_id);
+        items.push({
+          ...cloneRecord(oi),
+          product_name: product ? product.name : 'Produto Removido',
+          product_sku: product ? product.sku : null,
+          unit: product ? product.unit : 'UN',
+        });
+      }
+    }
+    const storeMeta = tables.store_orders.get(order.id) || null;
+    return {
+      ...cloneRecord(order),
+      customer_name: customer ? customer.name : null,
+      channel: storeMeta ? storeMeta.channel : 'BALCAO',
+      delivery_method: storeMeta ? storeMeta.delivery_method : null,
+      delivery_address: storeMeta ? storeMeta.delivery_address : null,
+      items,
+    };
+  }
+
+  function buildAdminCatalogDetail(catalog) {
+    const items = [];
+    for (const ci of tables.catalog_items.values()) {
+      if (ci.catalog_id === catalog.id) {
+        const product = tables.products.get(ci.product_id);
+        if (!product) continue;
+        const finalPrice = roundMoney(
+          ci.custom_price !== null && ci.custom_price !== undefined
+            ? ci.custom_price
+            : product.sale_price
+        );
+        items.push({
+          id: ci.id,
+          catalog_id: ci.catalog_id,
+          product_id: ci.product_id,
+          sku: product.sku,
+          name: product.name,
+          description: product.description,
+          category: product.category,
+          unit: product.unit,
+          image_url: product.image_url,
+          is_active: product.is_active,
+          cost_price: product.cost_price,
+          sale_price: product.sale_price,
+          custom_price: ci.custom_price,
+          final_price: finalPrice,
+          featured: ci.featured,
+          sort_order: ci.sort_order,
+          created_at: ci.created_at,
+        });
+      }
+    }
+    items.sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
+    return {
+      ...cloneRecord(catalog),
+      item_count: items.length,
+      items_count: items.length,
+      items,
+    };
+  }
+
+  function buildPublicCatalogSummary(catalog) {
+    let activeCount = 0;
+    for (const ci of tables.catalog_items.values()) {
+      if (ci.catalog_id === catalog.id) {
+        const product = tables.products.get(ci.product_id);
+        if (product && product.is_active === true) {
+          activeCount += 1;
+        }
+      }
+    }
+    return {
+      id: catalog.id,
+      slug: catalog.slug,
+      title: catalog.title,
+      description: catalog.description,
+      theme_accent: catalog.theme_accent,
+      is_published: true,
+      valid_until: catalog.valid_until,
+      item_count: activeCount,
+      items_count: activeCount,
+      created_at: catalog.created_at,
+      updated_at: catalog.updated_at,
+    };
+  }
+
+  function buildPublicCatalogDetail(catalog) {
+    const items = [];
+    for (const ci of tables.catalog_items.values()) {
+      if (ci.catalog_id === catalog.id) {
+        const product = tables.products.get(ci.product_id);
+        if (!product || product.is_active !== true) {
+          continue;
+        }
+        const finalPrice = roundMoney(
+          ci.custom_price !== null && ci.custom_price !== undefined
+            ? ci.custom_price
+            : product.sale_price
+        );
+        // IMPORTANTE: Nunca incluir cost_price nem dados internos sensiveis na vitrine publica
+        items.push({
+          id: ci.id,
+          catalog_id: ci.catalog_id,
+          product_id: ci.product_id,
+          sku: product.sku,
+          name: product.name,
+          description: product.description,
+          category: product.category,
+          unit: product.unit,
+          image_url: product.image_url,
+          sale_price: product.sale_price,
+          custom_price: ci.custom_price,
+          final_price: finalPrice,
+          featured: ci.featured,
+          sort_order: ci.sort_order,
+        });
+      }
+    }
+    items.sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
+    return {
+      id: catalog.id,
+      slug: catalog.slug,
+      title: catalog.title,
+      description: catalog.description,
+      theme_accent: catalog.theme_accent,
+      is_published: true,
+      valid_until: catalog.valid_until,
+      item_count: items.length,
+      items_count: items.length,
+      created_at: catalog.created_at,
+      updated_at: catalog.updated_at,
+      items,
+    };
+  }
+
+  /* --- Inicializacao do Admin Padrao --- */
+  const resolvedAdminEmail = String(
+    adminSeed?.email || process.env.ADMIN_EMAIL || 'admin@doceluz.com.br'
+  )
+    .trim()
+    .toLowerCase();
+  const resolvedAdminPassword = String(
+    adminSeed?.password || process.env.ADMIN_PASSWORD || 'DoceLuz@2026!Admin'
+  );
+  const resolvedAdminName = String(
+    adminSeed?.name || process.env.ADMIN_NAME || 'Administrador Doce Luz'
+  ).trim();
+  const resolvedAdminRole = String(adminSeed?.role || 'ADMIN')
+    .trim()
+    .toUpperCase();
+
+  const initialNow = new Date().toISOString();
+  const defaultAdmin = {
+    id: randomUUID(),
+    name: resolvedAdminName,
+    email: resolvedAdminEmail,
+    password_hash: hashPassword(resolvedAdminPassword),
+    role: resolvedAdminRole,
+    is_active: true,
+    last_login_at: null,
+    created_at: initialNow,
+    updated_at: initialNow,
+  };
+  tables.admin_users.set(defaultAdmin.id, defaultAdmin);
+
+  /* --- Metodos de Autenticacao e Auditoria --- */
+
+  function authenticateAdmin(email, plainPassword, ipAddress = null) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    let found = null;
+    for (const user of tables.admin_users.values()) {
+      if (user.email.toLowerCase() === normalizedEmail) {
+        found = user;
+        break;
+      }
+    }
+
+    if (!found) {
+      recordAudit({
+        action: 'AUTH_LOGIN_FAILED',
+        entityType: 'admin_users',
+        metadata: { email: normalizedEmail, reason: 'USER_NOT_FOUND' },
+        ipAddress,
+      });
+      return null;
+    }
+
+    if (!found.is_active) {
+      recordAudit({
+        adminUserId: found.id,
+        action: 'AUTH_LOGIN_BLOCKED',
+        entityType: 'admin_users',
+        entityId: found.id,
+        metadata: { reason: 'INACTIVE_ACCOUNT' },
+        ipAddress,
+      });
+      return null;
+    }
+
+    const valid = verifyPassword(plainPassword, found.password_hash);
+    if (!valid) {
+      recordAudit({
+        adminUserId: found.id,
+        action: 'AUTH_LOGIN_FAILED',
+        entityType: 'admin_users',
+        entityId: found.id,
+        metadata: { reason: 'INVALID_PASSWORD' },
+        ipAddress,
+      });
+      return null;
+    }
+
+    const nowIso = new Date().toISOString();
+    found.last_login_at = nowIso;
+    found.updated_at = nowIso;
+
+    recordAudit({
+      adminUserId: found.id,
+      action: 'AUTH_LOGIN_SUCCESS',
+      entityType: 'admin_users',
+      entityId: found.id,
+      metadata: { email: found.email },
+      ipAddress,
+    });
+
+    return sanitizeAdminPublic(found);
+  }
+
+  function getAdminById(id) {
+    if (!id) return null;
+    const found = tables.admin_users.get(String(id));
+    return sanitizeAdminPublic(found || null);
+  }
+
+  /* --- Clientes --- */
+
+  function listCustomers({ search, active } = {}) {
+    const term = typeof search === 'string' && search.trim() ? search.trim().toLowerCase() : null;
+    let activeFilter = null;
+    if (active === true || active === 'true' || active === '1') {
+      activeFilter = true;
+    } else if (active === false || active === 'false' || active === '0') {
+      activeFilter = false;
+    }
+
+    const results = [];
+    for (const customer of tables.customers.values()) {
+      if (activeFilter !== null && customer.is_active !== activeFilter) {
+        continue;
+      }
+      if (term) {
+        const haystack = [
+          customer.name,
+          customer.email,
+          customer.document,
+          customer.phone,
+          customer.city,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(term)) {
+          continue;
+        }
+      }
+      results.push(cloneRecord(customer));
+    }
+
+    results.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    return results;
+  }
+
+  function getCustomerById(id) {
+    const record = tables.customers.get(String(id));
+    return record ? cloneRecord(record) : null;
+  }
+
+  function createCustomer(data, actor = {}) {
+    const now = new Date().toISOString();
+    const record = {
+      id: randomUUID(),
+      name: data.name,
+      document: data.document ?? null,
+      email: data.email ?? null,
+      phone: data.phone ?? null,
+      city: data.city ?? null,
+      state: data.state ?? null,
+      address: data.address ?? null,
+      notes: data.notes ?? null,
+      is_active: data.is_active !== undefined ? Boolean(data.is_active) : true,
+      created_at: now,
+      updated_at: now,
+    };
+    tables.customers.set(record.id, record);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'CUSTOMER_CREATED',
+      entityType: 'customers',
+      entityId: record.id,
+      metadata: { name: record.name },
+      ipAddress: actor.ipAddress || null,
+    });
+    return cloneRecord(record);
+  }
+
+  function updateCustomer(id, data, actor = {}) {
+    const existing = tables.customers.get(String(id));
+    if (!existing) {
+      throw new StoreError('Cliente nao encontrado.', 404, 'CUSTOMER_NOT_FOUND');
+    }
+
+    const updated = {
+      ...existing,
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(data.document !== undefined ? { document: data.document } : {}),
+      ...(data.email !== undefined ? { email: data.email } : {}),
+      ...(data.phone !== undefined ? { phone: data.phone } : {}),
+      ...(data.city !== undefined ? { city: data.city } : {}),
+      ...(data.state !== undefined ? { state: data.state } : {}),
+      ...(data.address !== undefined ? { address: data.address } : {}),
+      ...(data.notes !== undefined ? { notes: data.notes } : {}),
+      ...(data.is_active !== undefined ? { is_active: Boolean(data.is_active) } : {}),
+      updated_at: new Date().toISOString(),
+    };
+
+    tables.customers.set(existing.id, updated);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'CUSTOMER_UPDATED',
+      entityType: 'customers',
+      entityId: existing.id,
+      metadata: { name: updated.name },
+      ipAddress: actor.ipAddress || null,
+    });
+    return cloneRecord(updated);
+  }
+
+  function deleteCustomer(id, actor = {}) {
+    const key = String(id);
+    const existing = tables.customers.get(key);
+    if (!existing) {
+      throw new StoreError('Cliente nao encontrado.', 404, 'CUSTOMER_NOT_FOUND');
+    }
+
+    // ON DELETE SET NULL em orders e financial_entries conforme migration 005
+    for (const order of tables.orders.values()) {
+      if (order.customer_id === key) {
+        order.customer_id = null;
+      }
+    }
+    for (const entry of tables.financial_entries.values()) {
+      if (entry.customer_id === key) {
+        entry.customer_id = null;
+      }
+    }
+
+    tables.customers.delete(key);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'CUSTOMER_DELETED',
+      entityType: 'customers',
+      entityId: key,
+      metadata: { name: existing.name },
+      ipAddress: actor.ipAddress || null,
+    });
+    return { deleted: true, id: key };
+  }
+
+  /* --- Produtos --- */
+
+  function findProductBySku(sku, excludeId = null) {
+    const normalized = String(sku || '').trim().toUpperCase();
+    for (const p of tables.products.values()) {
+      if (excludeId && p.id === excludeId) continue;
+      if (p.sku.toUpperCase() === normalized) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  function listProducts({ search, category, active } = {}) {
+    const term = typeof search === 'string' && search.trim() ? search.trim().toLowerCase() : null;
+    const catFilter =
+      typeof category === 'string' && category.trim() ? category.trim().toUpperCase() : null;
+    let activeFilter = null;
+    if (active === true || active === 'true' || active === '1') {
+      activeFilter = true;
+    } else if (active === false || active === 'false' || active === '0') {
+      activeFilter = false;
+    }
+
+    const results = [];
+    for (const product of tables.products.values()) {
+      if (activeFilter !== null && product.is_active !== activeFilter) {
+        continue;
+      }
+      if (catFilter && product.category.toUpperCase() !== catFilter) {
+        continue;
+      }
+      if (term) {
+        const haystack = [product.sku, product.name, product.category, product.description]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(term)) {
+          continue;
+        }
+      }
+      results.push(enrichProduct(product));
+    }
+
+    results.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    return results;
+  }
+
+  function getProductById(id) {
+    const product = tables.products.get(String(id));
+    return product ? enrichProduct(product) : null;
+  }
+
+  function createProduct(data, actor = {}) {
+    if (findProductBySku(data.sku)) {
+      throw new StoreError(
+        `Ja existe um produto cadastrado com o SKU '${data.sku}'.`,
+        409,
+        'DUPLICATE_SKU'
+      );
+    }
+
+    const now = new Date().toISOString();
+    const record = {
+      id: randomUUID(),
+      sku: data.sku,
+      name: data.name,
+      description: data.description ?? null,
+      category: data.category || 'GERAL',
+      unit: data.unit || 'UN',
+      cost_price: roundMoney(data.cost_price ?? 0),
+      sale_price: roundMoney(data.sale_price ?? 0),
+      stock_qty: roundQty(data.stock_qty ?? 0),
+      min_stock_qty: roundQty(data.min_stock_qty ?? 0),
+      image_url: data.image_url ?? null,
+      is_active: data.is_active !== undefined ? Boolean(data.is_active) : true,
+      created_at: now,
+      updated_at: now,
+    };
+
+    tables.products.set(record.id, record);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'PRODUCT_CREATED',
+      entityType: 'products',
+      entityId: record.id,
+      metadata: { sku: record.sku, name: record.name },
+      ipAddress: actor.ipAddress || null,
+    });
+    return enrichProduct(record);
+  }
+
+  function updateProduct(id, data, actor = {}) {
+    const key = String(id);
+    const existing = tables.products.get(key);
+    if (!existing) {
+      throw new StoreError('Produto nao encontrado.', 404, 'PRODUCT_NOT_FOUND');
+    }
+
+    if (data.sku !== undefined && findProductBySku(data.sku, key)) {
+      throw new StoreError(
+        `Ja existe outro produto cadastrado com o SKU '${data.sku}'.`,
+        409,
+        'DUPLICATE_SKU'
+      );
+    }
+
+    const updated = {
+      ...existing,
+      ...(data.sku !== undefined ? { sku: data.sku } : {}),
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(data.description !== undefined ? { description: data.description } : {}),
+      ...(data.category !== undefined ? { category: data.category } : {}),
+      ...(data.unit !== undefined ? { unit: data.unit } : {}),
+      ...(data.cost_price !== undefined ? { cost_price: roundMoney(data.cost_price) } : {}),
+      ...(data.sale_price !== undefined ? { sale_price: roundMoney(data.sale_price) } : {}),
+      ...(data.stock_qty !== undefined ? { stock_qty: roundQty(data.stock_qty) } : {}),
+      ...(data.min_stock_qty !== undefined ? { min_stock_qty: roundQty(data.min_stock_qty) } : {}),
+      ...(data.image_url !== undefined ? { image_url: data.image_url } : {}),
+      ...(data.is_active !== undefined ? { is_active: Boolean(data.is_active) } : {}),
+      updated_at: new Date().toISOString(),
+    };
+
+    tables.products.set(key, updated);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'PRODUCT_UPDATED',
+      entityType: 'products',
+      entityId: key,
+      metadata: { sku: updated.sku, name: updated.name },
+      ipAddress: actor.ipAddress || null,
+    });
+    return enrichProduct(updated);
+  }
+
+  function deleteProduct(id, actor = {}) {
+    const key = String(id);
+    const existing = tables.products.get(key);
+    if (!existing) {
+      throw new StoreError('Produto nao encontrado.', 404, 'PRODUCT_NOT_FOUND');
+    }
+
+    // ON DELETE RESTRICT em order_items e catalog_items conforme migrations 004 e 005
+    for (const oi of tables.order_items.values()) {
+      if (oi.product_id === key) {
+        throw new StoreError(
+          'Nao e possivel excluir produto vinculado a pedidos realizados. Inative o produto para preserva-lo no historico.',
+          409,
+          'PRODUCT_REFERENCED_IN_ORDERS'
+        );
+      }
+    }
+
+    for (const ci of tables.catalog_items.values()) {
+      if (ci.product_id === key) {
+        throw new StoreError(
+          'Nao e possivel excluir produto vinculado a um catalogo. Remova-o do catalogo ou inative o produto.',
+          409,
+          'PRODUCT_REFERENCED_IN_CATALOGS'
+        );
+      }
+    }
+
+    tables.products.delete(key);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'PRODUCT_DELETED',
+      entityType: 'products',
+      entityId: key,
+      metadata: { sku: existing.sku, name: existing.name },
+      ipAddress: actor.ipAddress || null,
+    });
+    return { deleted: true, id: key };
+  }
+
+  /* --- Catalogos (Admin e Vitrine Publica) --- */
+
+  function findCatalogBySlug(slug, excludeId = null) {
+    const normalized = String(slug || '').trim().toLowerCase();
+    for (const c of tables.catalogs.values()) {
+      if (excludeId && c.id === excludeId) continue;
+      if (c.slug.toLowerCase() === normalized) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  function validateCatalogItemsExist(items) {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (!tables.products.has(item.product_id)) {
+        throw new StoreError(
+          `Produto '${item.product_id}' informado no catalogo nao existe.`,
+          400,
+          'CATALOG_PRODUCT_NOT_FOUND'
+        );
+      }
+    }
+  }
+
+  function replaceCatalogItems(catalogId, items = []) {
+    for (const [itemId, ci] of tables.catalog_items.entries()) {
+      if (ci.catalog_id === catalogId) {
+        tables.catalog_items.delete(itemId);
+      }
+    }
+    const now = new Date().toISOString();
+    items.forEach((item, index) => {
+      const record = {
+        id: randomUUID(),
+        catalog_id: catalogId,
+        product_id: item.product_id,
+        custom_price:
+          item.custom_price !== null && item.custom_price !== undefined
+            ? roundMoney(item.custom_price)
+            : null,
+        featured: Boolean(item.featured),
+        sort_order: Number.isInteger(item.sort_order) ? item.sort_order : index,
+        created_at: now,
+      };
+      tables.catalog_items.set(record.id, record);
+    });
+  }
+
+  function listCatalogs() {
+    const list = [];
+    for (const catalog of tables.catalogs.values()) {
+      list.push(buildAdminCatalogDetail(catalog));
+    }
+    list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return list;
+  }
+
+  function getCatalogById(id) {
+    const catalog = tables.catalogs.get(String(id));
+    if (!catalog) return null;
+    return buildAdminCatalogDetail(catalog);
+  }
+
+  function createCatalog(data, actor = {}) {
+    if (findCatalogBySlug(data.slug)) {
+      throw new StoreError(
+        `Ja existe um catalogo utilizando o slug '${data.slug}'.`,
+        409,
+        'DUPLICATE_CATALOG_SLUG'
+      );
+    }
+
+    validateCatalogItemsExist(data.items);
+
+    const now = new Date().toISOString();
+    const record = {
+      id: randomUUID(),
+      slug: data.slug,
+      title: data.title,
+      description: data.description ?? null,
+      theme_accent: data.theme_accent || '#B45309',
+      is_published: Boolean(data.is_published),
+      valid_until: data.valid_until ?? null,
+      created_at: now,
+      updated_at: now,
+    };
+
+    tables.catalogs.set(record.id, record);
+    if (Array.isArray(data.items) && data.items.length > 0) {
+      replaceCatalogItems(record.id, data.items);
+    }
+
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'CATALOG_CREATED',
+      entityType: 'catalogs',
+      entityId: record.id,
+      metadata: { slug: record.slug, is_published: record.is_published },
+      ipAddress: actor.ipAddress || null,
+    });
+
+    return buildAdminCatalogDetail(record);
+  }
+
+  function updateCatalog(id, data, actor = {}) {
+    const key = String(id);
+    const existing = tables.catalogs.get(key);
+    if (!existing) {
+      throw new StoreError('Catalogo nao encontrado.', 404, 'CATALOG_NOT_FOUND');
+    }
+
+    if (data.slug !== undefined && findCatalogBySlug(data.slug, key)) {
+      throw new StoreError(
+        `Ja existe outro catalogo utilizando o slug '${data.slug}'.`,
+        409,
+        'DUPLICATE_CATALOG_SLUG'
+      );
+    }
+
+    if (data.items !== undefined) {
+      validateCatalogItemsExist(data.items);
+    }
+
+    const updated = {
+      ...existing,
+      ...(data.slug !== undefined ? { slug: data.slug } : {}),
+      ...(data.title !== undefined ? { title: data.title } : {}),
+      ...(data.description !== undefined ? { description: data.description } : {}),
+      ...(data.theme_accent !== undefined ? { theme_accent: data.theme_accent || '#B45309' } : {}),
+      ...(data.is_published !== undefined ? { is_published: Boolean(data.is_published) } : {}),
+      ...(data.valid_until !== undefined ? { valid_until: data.valid_until } : {}),
+      updated_at: new Date().toISOString(),
+    };
+
+    tables.catalogs.set(key, updated);
+    if (data.items !== undefined) {
+      replaceCatalogItems(key, data.items);
+    }
+
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'CATALOG_UPDATED',
+      entityType: 'catalogs',
+      entityId: key,
+      metadata: { slug: updated.slug, is_published: updated.is_published },
+      ipAddress: actor.ipAddress || null,
+    });
+
+    return buildAdminCatalogDetail(updated);
+  }
+
+  function deleteCatalog(id, actor = {}) {
+    const key = String(id);
+    const existing = tables.catalogs.get(key);
+    if (!existing) {
+      throw new StoreError('Catalogo nao encontrado.', 404, 'CATALOG_NOT_FOUND');
+    }
+
+    // ON DELETE CASCADE nos itens do catalogo
+    replaceCatalogItems(key, []);
+    tables.catalogs.delete(key);
+
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'CATALOG_DELETED',
+      entityType: 'catalogs',
+      entityId: key,
+      metadata: { slug: existing.slug },
+      ipAddress: actor.ipAddress || null,
+    });
+
+    return { deleted: true, id: key };
+  }
+
+  function getPublicCatalogs() {
+    const list = [];
+    for (const catalog of tables.catalogs.values()) {
+      if (catalog.is_published === true) {
+        list.push(buildPublicCatalogSummary(catalog));
+      }
+    }
+    list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return list;
+  }
+
+  function getPublicCatalogBySlug(slug) {
+    const normalized = String(slug || '').trim().toLowerCase();
+    for (const catalog of tables.catalogs.values()) {
+      if (catalog.slug.toLowerCase() === normalized && catalog.is_published === true) {
+        return buildPublicCatalogDetail(catalog);
+      }
+    }
+    return null;
+  }
+
+  /* --- Lancamentos Financeiros --- */
+
+  function listFinancialEntries({ type, classification, status, from, to, search } = {}) {
+    const typeFilter = typeof type === 'string' && type.trim() ? type.trim().toUpperCase() : null;
+    const classFilter =
+      typeof classification === 'string' && classification.trim()
+        ? classification.trim().toUpperCase()
+        : null;
+    const statusFilter =
+      typeof status === 'string' && status.trim() ? status.trim().toUpperCase() : null;
+    const fromDate = typeof from === 'string' && from.trim() ? from.trim() : null;
+    const toDate = typeof to === 'string' && to.trim() ? to.trim() : null;
+    const term = typeof search === 'string' && search.trim() ? search.trim().toLowerCase() : null;
+
+    const results = [];
+    for (const entry of tables.financial_entries.values()) {
+      if (typeFilter && entry.entry_type !== typeFilter) continue;
+      if (classFilter) {
+        // Suporte utilitario para aba CUSTOS agrupada caso solicitado via query
+        if (classFilter === 'CUSTOS') {
+          if (!COST_CLASSIFICATIONS.has(entry.classification)) continue;
+        } else if (entry.classification !== classFilter) {
+          continue;
+        }
+      }
+      if (statusFilter && entry.status !== statusFilter) continue;
+      if (fromDate && entry.competence_date < fromDate) continue;
+      if (toDate && entry.competence_date > toDate) continue;
+
+      const enriched = enrichFinancialEntry(entry);
+      if (term) {
+        const haystack = [
+          enriched.description,
+          enriched.notes,
+          enriched.customer_name,
+          enriched.order_number,
+          enriched.classification,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(term)) continue;
+      }
+
+      results.push(enriched);
+    }
+
+    results.sort(
+      (a, b) =>
+        b.competence_date.localeCompare(a.competence_date) ||
+        b.created_at.localeCompare(a.created_at)
+    );
+    return results;
+  }
+
+  function getFinancialEntryById(id) {
+    const entry = tables.financial_entries.get(String(id));
+    return entry ? enrichFinancialEntry(entry) : null;
+  }
+
+  function createFinancialEntry(data, actor = {}) {
+    if (data.customer_id && !tables.customers.has(data.customer_id)) {
+      throw new StoreError('Cliente informado no lancamento nao existe.', 400, 'CUSTOMER_NOT_FOUND');
+    }
+    if (data.order_id && !tables.orders.has(data.order_id)) {
+      throw new StoreError('Pedido informado no lancamento nao existe.', 400, 'ORDER_NOT_FOUND');
+    }
+
+    const now = new Date().toISOString();
+    const status = data.status || 'PAGO';
+    const record = {
+      id: randomUUID(),
+      entry_type: data.entry_type,
+      classification: data.classification,
+      status,
+      description: data.description,
+      amount: roundMoney(data.amount),
+      payment_method: data.payment_method ?? null,
+      competence_date: data.competence_date,
+      paid_at: status === 'PAGO' ? data.paid_at || now : null,
+      customer_id: data.customer_id ?? null,
+      order_id: data.order_id ?? null,
+      notes: data.notes ?? null,
+      created_by: actor.adminId || defaultAdmin.id,
+      created_at: now,
+      updated_at: now,
+    };
+
+    tables.financial_entries.set(record.id, record);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'FINANCIAL_ENTRY_CREATED',
+      entityType: 'financial_entries',
+      entityId: record.id,
+      metadata: {
+        entry_type: record.entry_type,
+        classification: record.classification,
+        amount: record.amount,
+      },
+      ipAddress: actor.ipAddress || null,
+    });
+
+    return enrichFinancialEntry(record);
+  }
+
+  function updateFinancialEntry(id, data, actor = {}) {
+    const key = String(id);
+    const existing = tables.financial_entries.get(key);
+    if (!existing) {
+      throw new StoreError('Lancamento financeiro nao encontrado.', 404, 'ENTRY_NOT_FOUND');
+    }
+
+    if (data.customer_id !== undefined && data.customer_id !== null) {
+      if (!tables.customers.has(data.customer_id)) {
+        throw new StoreError(
+          'Cliente informado no lancamento nao existe.',
+          400,
+          'CUSTOMER_NOT_FOUND'
+        );
+      }
+    }
+
+    const now = new Date().toISOString();
+    const nextStatus = data.status !== undefined ? data.status : existing.status;
+    let nextPaidAt = existing.paid_at;
+    if (nextStatus === 'PAGO' && !existing.paid_at) {
+      nextPaidAt = now;
+    } else if (nextStatus !== 'PAGO') {
+      nextPaidAt = null;
+    }
+
+    const updated = {
+      ...existing,
+      ...(data.entry_type !== undefined ? { entry_type: data.entry_type } : {}),
+      ...(data.classification !== undefined ? { classification: data.classification } : {}),
+      ...(data.status !== undefined ? { status: nextStatus } : {}),
+      ...(data.description !== undefined ? { description: data.description } : {}),
+      ...(data.amount !== undefined ? { amount: roundMoney(data.amount) } : {}),
+      ...(data.payment_method !== undefined ? { payment_method: data.payment_method } : {}),
+      ...(data.competence_date !== undefined ? { competence_date: data.competence_date } : {}),
+      ...(data.customer_id !== undefined ? { customer_id: data.customer_id } : {}),
+      ...(data.notes !== undefined ? { notes: data.notes } : {}),
+      paid_at: nextPaidAt,
+      updated_at: now,
+    };
+
+    tables.financial_entries.set(key, updated);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'FINANCIAL_ENTRY_UPDATED',
+      entityType: 'financial_entries',
+      entityId: key,
+      metadata: {
+        status: updated.status,
+        amount: updated.amount,
+      },
+      ipAddress: actor.ipAddress || null,
+    });
+
+    return enrichFinancialEntry(updated);
+  }
+
+  function deleteFinancialEntry(id, actor = {}) {
+    const key = String(id);
+    const existing = tables.financial_entries.get(key);
+    if (!existing) {
+      throw new StoreError('Lancamento financeiro nao encontrado.', 404, 'ENTRY_NOT_FOUND');
+    }
+
+    tables.financial_entries.delete(key);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'FINANCIAL_ENTRY_DELETED',
+      entityType: 'financial_entries',
+      entityId: key,
+      metadata: { description: existing.description, amount: existing.amount },
+      ipAddress: actor.ipAddress || null,
+    });
+
+    return { deleted: true, id: key };
+  }
+
+  /* --- Pedidos / Vendas Rapidas (Operacao Atomica) --- */
+
+  function listOrders({ status, customer_id: customerId, from, to } = {}) {
+    const statusFilter =
+      typeof status === 'string' && status.trim() ? status.trim().toUpperCase() : null;
+    const custFilter =
+      typeof customerId === 'string' && customerId.trim() ? customerId.trim() : null;
+    const fromDate = typeof from === 'string' && from.trim() ? from.trim() : null;
+    const toDate = typeof to === 'string' && to.trim() ? to.trim() : null;
+
+    const results = [];
+    for (const order of tables.orders.values()) {
+      if (statusFilter && order.status !== statusFilter) continue;
+      if (custFilter && order.customer_id !== custFilter) continue;
+      const orderDate = order.competence_date || order.occurred_at.slice(0, 10);
+      if (fromDate && orderDate < fromDate) continue;
+      if (toDate && orderDate > toDate) continue;
+      results.push(enrichOrder(order));
+    }
+
+    results.sort(
+      (a, b) =>
+        b.occurred_at.localeCompare(a.occurred_at) || b.created_at.localeCompare(a.created_at)
+    );
+    return results;
+  }
+
+  function createOrder(data, actor = {}) {
+    if (data.customer_id) {
+      const customer = tables.customers.get(data.customer_id);
+      if (!customer) {
+        throw new StoreError('Cliente informado no pedido nao existe.', 404, 'CUSTOMER_NOT_FOUND');
+      }
+    }
+
+    // 1. Validacao atomica de existencia, ativacao e estoque acumulado por produto
+    const requestedQtyByProduct = new Map();
+    for (const item of data.items) {
+      const product = tables.products.get(item.product_id);
+      if (!product) {
+        throw new StoreError(
+          `Produto '${item.product_id}' nao encontrado.`,
+          404,
+          'PRODUCT_NOT_FOUND'
+        );
+      }
+      if (!product.is_active) {
+        throw new StoreError(
+          `O produto '${product.name}' encontra-se inativo para venda.`,
+          409,
+          'PRODUCT_INACTIVE'
+        );
+      }
+      const prevQty = requestedQtyByProduct.get(product.id) || 0;
+      requestedQtyByProduct.set(product.id, roundQty(prevQty + item.quantity));
+    }
+
+    for (const [productId, totalQty] of requestedQtyByProduct.entries()) {
+      const product = tables.products.get(productId);
+      if (totalQty > product.stock_qty) {
+        throw new StoreError(
+          `Estoque insuficiente para '${product.name}' (disponivel: ${product.stock_qty}, solicitado: ${totalQty}).`,
+          409,
+          'INSUFFICIENT_STOCK'
+        );
+      }
+    }
+
+    // 2. Calculo de valores em centavos exatos
+    let subtotalAmount = 0;
+    let totalCost = 0;
+    const preparedOrderItems = data.items.map((item) => {
+      const product = tables.products.get(item.product_id);
+      const quantity = roundQty(item.quantity);
+      const unitPrice = roundMoney(
+        item.unit_price !== null && item.unit_price !== undefined
+          ? item.unit_price
+          : product.sale_price
+      );
+      const unitCost = roundMoney(product.cost_price);
+      const lineTotal = roundMoney(quantity * unitPrice);
+      const lineCost = roundMoney(quantity * unitCost);
+
+      subtotalAmount = roundMoney(subtotalAmount + lineTotal);
+      totalCost = roundMoney(totalCost + lineCost);
+
+      return {
+        id: randomUUID(),
+        product_id: product.id,
+        quantity,
+        unit_cost: unitCost,
+        unit_price: unitPrice,
+        line_total: lineTotal,
+      };
+    });
+
+    const discountAmount = roundMoney(data.discount_amount ?? 0);
+    if (discountAmount > subtotalAmount) {
+      throw new StoreError(
+        'O valor de desconto nao pode ser superior ao subtotal do pedido.',
+        400,
+        'DISCOUNT_EXCEEDS_SUBTOTAL'
+      );
+    }
+
+    const totalAmount = roundMoney(subtotalAmount - discountAmount);
+    if (totalAmount <= 0) {
+      throw new StoreError(
+        'O valor liquido total do pedido deve ser maior que zero.',
+        400,
+        'INVALID_ORDER_TOTAL'
+      );
+    }
+
+    // 3. Efetivacao atomica: baixa de estoque, criacao do pedido, itens e lancamentos conciliados
+    const now = new Date().toISOString();
+    const competenceDate = data.competence_date || now.slice(0, 10);
+    const occurredAt = data.occurred_at || `${competenceDate}T12:00:00.000Z`;
+    const orderNumber = nextOrderNumber(competenceDate);
+    const orderId = randomUUID();
+
+    for (const [productId, totalQty] of requestedQtyByProduct.entries()) {
+      const product = tables.products.get(productId);
+      product.stock_qty = roundQty(product.stock_qty - totalQty);
+      product.updated_at = now;
+    }
+
+    const orderRecord = {
+      id: orderId,
+      customer_id: data.customer_id ?? null,
+      order_number: orderNumber,
+      status: data.status || 'PAGO',
+      subtotal_amount: subtotalAmount,
+      discount_amount: discountAmount,
+      total_amount: totalAmount,
+      total_cost: totalCost,
+      payment_method: data.payment_method || 'PIX',
+      notes: data.notes ?? null,
+      competence_date: competenceDate,
+      occurred_at: occurredAt,
+      created_at: now,
+      updated_at: now,
+    };
+    tables.orders.set(orderId, orderRecord);
+
+    for (const oi of preparedOrderItems) {
+      tables.order_items.set(oi.id, {
+        ...oi,
+        order_id: orderId,
+      });
+    }
+
+    const generatedEntries = [];
+    const customer = data.customer_id ? tables.customers.get(data.customer_id) : null;
+    const customerSuffix = customer ? ` - ${customer.name}` : '';
+
+    // Lancamento de Faturamento (ENTRADA)
+    const revenueEntry = createFinancialEntry(
+      {
+        entry_type: 'ENTRADA',
+        classification: 'FATURAMENTO',
+        status: orderRecord.status,
+        description: `Venda Pedido ${orderNumber}${customerSuffix}`,
+        amount: totalAmount,
+        payment_method: orderRecord.payment_method,
+        competence_date: competenceDate,
+        paid_at: orderRecord.status === 'PAGO' ? occurredAt : null,
+        customer_id: orderRecord.customer_id,
+        order_id: orderId,
+        notes: orderRecord.notes,
+      },
+      actor
+    );
+    generatedEntries.push(revenueEntry);
+
+    // Lancamento automatico de CMV (SAIDA / CUSTO_VARIAVEL) quando recordCmv !== false e total_cost > 0
+    if (data.recordCmv !== false && totalCost > 0) {
+      const cmvEntry = createFinancialEntry(
+        {
+          entry_type: 'SAIDA',
+          classification: 'CUSTO_VARIAVEL',
+          status: orderRecord.status,
+          description: `CMV Pedido ${orderNumber} (Custo dos Produtos Vendidos)`,
+          amount: totalCost,
+          payment_method: orderRecord.payment_method,
+          competence_date: competenceDate,
+          paid_at: orderRecord.status === 'PAGO' ? occurredAt : null,
+          customer_id: orderRecord.customer_id,
+          order_id: orderId,
+          notes: `Apuracao automatica de custo unitario sobre itens do pedido ${orderNumber}.`,
+        },
+        actor
+      );
+      generatedEntries.push(cmvEntry);
+    }
+
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'ORDER_CREATED',
+      entityType: 'orders',
+      entityId: orderId,
+      metadata: {
+        order_number: orderNumber,
+        total_amount: totalAmount,
+        total_cost: totalCost,
+      },
+      ipAddress: actor.ipAddress || null,
+    });
+
+    return {
+      order: enrichOrder(orderRecord),
+      entries: generatedEntries,
+    };
+  }
+
+  /* --- Loja Online: contas de clientes, pedidos pelo site e pagamento simulado --- */
+
+  function findAccountByEmail(email) {
+    const normalized = String(email || '').trim().toLowerCase();
+    for (const account of tables.customer_accounts.values()) {
+      if (account.email === normalized) return account;
+    }
+    return null;
+  }
+
+  function buildCustomerSession(account) {
+    const customer = tables.customers.get(account.customer_id);
+    if (!customer) return null;
+    return {
+      id: customer.id,
+      accountId: account.id,
+      name: customer.name,
+      email: account.email,
+      phone: customer.phone,
+      document: customer.document,
+      city: customer.city,
+      state: customer.state,
+      address: customer.address,
+      created_at: account.created_at,
+    };
+  }
+
+  function registerCustomerAccount(data, meta = {}) {
+    if (findAccountByEmail(data.email)) {
+      throw new StoreError('Ja existe uma conta com este e-mail.', 409, 'ACCOUNT_EXISTS');
+    }
+
+    // Reaproveita o cadastro existente feito pelo Admin quando o e-mail coincide e ainda nao tem conta
+    let customer = null;
+    for (const c of tables.customers.values()) {
+      if (c.email && c.email.toLowerCase() === data.email) {
+        customer = c;
+        break;
+      }
+    }
+
+    if (customer) {
+      customer = updateCustomer(
+        customer.id,
+        {
+          name: data.name,
+          phone: data.phone ?? customer.phone,
+          ...(data.document ? { document: data.document } : {}),
+          ...(data.city ? { city: data.city } : {}),
+          ...(data.state ? { state: data.state } : {}),
+          ...(data.address ? { address: data.address } : {}),
+          is_active: true,
+        },
+        { ipAddress: meta.ipAddress }
+      );
+    } else {
+      customer = createCustomer(
+        {
+          name: data.name,
+          email: data.email,
+          phone: data.phone ?? null,
+          document: data.document ?? null,
+          city: data.city ?? null,
+          state: data.state ?? null,
+          address: data.address ?? null,
+          notes: 'Cadastro realizado pela Loja Online.',
+          is_active: true,
+        },
+        { ipAddress: meta.ipAddress }
+      );
+    }
+
+    const now = new Date().toISOString();
+    const account = {
+      id: randomUUID(),
+      customer_id: customer.id,
+      email: data.email,
+      password_hash: hashPassword(data.password),
+      is_active: true,
+      last_login_at: now,
+      created_at: now,
+      updated_at: now,
+    };
+    tables.customer_accounts.set(account.id, account);
+    recordAudit({
+      action: 'STORE_ACCOUNT_CREATED',
+      entityType: 'customer_accounts',
+      entityId: account.id,
+      metadata: { email: account.email },
+      ipAddress: meta.ipAddress || null,
+    });
+    return buildCustomerSession(account);
+  }
+
+  function authenticateCustomer(email, plainPassword, ipAddress = null) {
+    const account = findAccountByEmail(email);
+    if (!account || !account.is_active || !verifyPassword(plainPassword, account.password_hash)) {
+      recordAudit({
+        action: 'STORE_LOGIN_FAILED',
+        entityType: 'customer_accounts',
+        entityId: account ? account.id : null,
+        metadata: { email: String(email || '').toLowerCase() },
+        ipAddress,
+      });
+      return null;
+    }
+    const customer = tables.customers.get(account.customer_id);
+    if (!customer || customer.is_active === false) {
+      return null;
+    }
+    account.last_login_at = new Date().toISOString();
+    account.updated_at = account.last_login_at;
+    return buildCustomerSession(account);
+  }
+
+  function getCustomerAccount(accountId) {
+    const account = tables.customer_accounts.get(String(accountId || ''));
+    if (!account || !account.is_active) return null;
+    return buildCustomerSession(account);
+  }
+
+  function enrichStoreOrder(order) {
+    const enriched = enrichOrder(order);
+    const payments = [];
+    for (const p of tables.payments.values()) {
+      if (p.order_id === order.id) payments.push(cloneRecord(p));
+    }
+    payments.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const meta = tables.store_orders.get(order.id);
+    // Visao do cliente: nunca expor custo interno (CMV)
+    delete enriched.total_cost;
+    for (const item of enriched.items) {
+      delete item.unit_cost;
+    }
+    return {
+      ...enriched,
+      customer_notes: meta ? meta.customer_notes : null,
+      payment_status:
+        order.status === 'PAGO' ? 'APROVADO' : order.status === 'CANCELADO' ? 'CANCELADO' : 'PENDENTE',
+      payments,
+      fulfillment_status: currentFulfillmentStatus(order),
+      tracking: getStatusHistory(order.id).map((h) => ({
+        fulfillment_status: h.fulfillment_status,
+        note: h.note,
+        created_at: h.created_at,
+      })),
+    };
+  }
+
+  function createStoreOrder(data, session, meta = {}) {
+    const account = tables.customer_accounts.get(String(session?.accountId || ''));
+    if (!account || !account.is_active) {
+      throw new StoreError('Conta de cliente invalida ou desativada.', 401, 'ACCOUNT_INVALID');
+    }
+
+    let catalog = null;
+    for (const c of tables.catalogs.values()) {
+      if (c.slug === data.catalog_slug && c.is_published === true) {
+        catalog = c;
+        break;
+      }
+    }
+    if (!catalog) {
+      throw new StoreError('Catalogo nao encontrado ou indisponivel.', 404, 'CATALOG_NOT_FOUND');
+    }
+    if (catalog.valid_until && catalog.valid_until < new Date().toISOString().slice(0, 10)) {
+      throw new StoreError('Este catalogo expirou e nao aceita novos pedidos.', 409, 'CATALOG_EXPIRED');
+    }
+
+    // Preco sempre definido pelo servidor a partir do catalogo publicado (custom_price ?? sale_price)
+    const priceByProduct = new Map();
+    for (const ci of tables.catalog_items.values()) {
+      if (ci.catalog_id !== catalog.id) continue;
+      const product = tables.products.get(ci.product_id);
+      if (!product || product.is_active !== true) continue;
+      priceByProduct.set(
+        product.id,
+        roundMoney(ci.custom_price !== null && ci.custom_price !== undefined ? ci.custom_price : product.sale_price)
+      );
+    }
+
+    const items = data.items.map((item) => {
+      if (!priceByProduct.has(item.product_id)) {
+        throw new StoreError(
+          'Um dos produtos do carrinho nao esta disponivel neste catalogo.',
+          409,
+          'PRODUCT_NOT_IN_CATALOG'
+        );
+      }
+      return {
+        product_id: item.product_id,
+        quantity: item.quantity,
+        unit_price: priceByProduct.get(item.product_id),
+      };
+    });
+
+    const deliveryLabel =
+      data.delivery_method === 'ENTREGA' ? `Entrega: ${data.delivery_address}` : 'Retirada no atelie';
+    const { order } = createOrder(
+      {
+        customer_id: account.customer_id,
+        payment_method: data.payment_method,
+        discount_amount: 0,
+        status: 'PENDENTE',
+        notes: `[LOJA ONLINE] ${deliveryLabel}${data.notes ? ` | Obs: ${data.notes}` : ''}`,
+        items,
+      },
+      { ipAddress: meta.ipAddress }
+    );
+
+    tables.store_orders.set(order.id, {
+      id: randomUUID(),
+      order_id: order.id,
+      customer_account_id: account.id,
+      catalog_id: catalog.id,
+      channel: 'LOJA_ONLINE',
+      delivery_method: data.delivery_method,
+      delivery_address: data.delivery_address,
+      customer_notes: data.notes ?? null,
+      created_at: new Date().toISOString(),
+    });
+
+    const payment = {
+      id: randomUUID(),
+      order_id: order.id,
+      method: data.payment_method,
+      status: 'PENDENTE',
+      amount: order.total_amount,
+      provider: 'SIMULADO',
+      provider_ref: null,
+      failure_reason: null,
+      paid_at: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    tables.payments.set(payment.id, payment);
+
+    return enrichStoreOrder(tables.orders.get(order.id));
+  }
+
+  function listStoreOrdersForAccount(accountId) {
+    const results = [];
+    for (const meta of tables.store_orders.values()) {
+      if (meta.customer_account_id !== accountId) continue;
+      const order = tables.orders.get(meta.order_id);
+      if (order) results.push(enrichStoreOrder(order));
+    }
+    results.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return results;
+  }
+
+  function getStoreOrderForAccount(orderId, accountId) {
+    const meta = tables.store_orders.get(String(orderId || ''));
+    if (!meta || meta.customer_account_id !== accountId) return null;
+    const order = tables.orders.get(meta.order_id);
+    return order ? enrichStoreOrder(order) : null;
+  }
+
+  /* --- Ciclo de vida dos pedidos da loja (migration 008) --- */
+
+  const FULFILLMENT_STATUSES = ['RECEBIDO', 'EM_PREPARO', 'PRONTO', 'ENVIADO', 'ENTREGUE', 'CANCELADO'];
+
+  function addStatusHistory(orderId, status, note = null, adminUserId = null) {
+    const record = {
+      id: randomUUID(),
+      order_id: orderId,
+      fulfillment_status: status,
+      note: note ? String(note).slice(0, 255) : null,
+      changed_by: adminUserId || null,
+      created_at: new Date().toISOString(),
+    };
+    tables.order_status_history.push(record);
+    return cloneRecord(record);
+  }
+
+  function getStatusHistory(orderId) {
+    return tables.order_status_history
+      .filter((h) => h.order_id === orderId)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map(cloneRecord);
+  }
+
+  function currentFulfillmentStatus(order) {
+    if (order.status === 'CANCELADO') return 'CANCELADO';
+    const history = getStatusHistory(order.id);
+    return history.length ? history[history.length - 1].fulfillment_status : 'RECEBIDO';
+  }
+
+  function markOrderPaid(order, method, meta = {}) {
+    const now = new Date().toISOString();
+    order.status = 'PAGO';
+    if (method) order.payment_method = method;
+    order.updated_at = now;
+    for (const entry of tables.financial_entries.values()) {
+      if (entry.order_id === order.id && entry.status === 'PENDENTE') {
+        updateFinancialEntry(
+          entry.id,
+          { status: 'PAGO', ...(method ? { payment_method: method } : {}) },
+          { ipAddress: meta.ipAddress || null }
+        );
+      }
+    }
+    return order;
+  }
+
+  function cancelOrder(orderId, { reason = null, actor = {} } = {}) {
+    const order = tables.orders.get(String(orderId || ''));
+    if (!order) {
+      throw new StoreError('Pedido nao encontrado.', 404, 'ORDER_NOT_FOUND');
+    }
+    if (order.status === 'CANCELADO') {
+      throw new StoreError('Este pedido ja esta cancelado.', 409, 'ORDER_ALREADY_CANCELLED');
+    }
+    const now = new Date().toISOString();
+
+    // Devolve ao estoque as quantidades baixadas na criacao do pedido
+    for (const oi of tables.order_items.values()) {
+      if (oi.order_id !== order.id) continue;
+      const product = tables.products.get(oi.product_id);
+      if (product) {
+        product.stock_qty = roundQty(product.stock_qty + oi.quantity);
+        product.updated_at = now;
+      }
+    }
+
+    for (const entry of tables.financial_entries.values()) {
+      if (entry.order_id === order.id && entry.status !== 'CANCELADO') {
+        updateFinancialEntry(entry.id, { status: 'CANCELADO' }, actor);
+      }
+    }
+
+    for (const p of tables.payments.values()) {
+      if (p.order_id === order.id && p.status === 'PENDENTE') {
+        p.status = 'CANCELADO';
+        p.updated_at = now;
+      }
+    }
+
+    order.status = 'CANCELADO';
+    order.updated_at = now;
+    addStatusHistory(order.id, 'CANCELADO', reason, actor.adminId || null);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'ORDER_CANCELLED',
+      entityType: 'orders',
+      entityId: order.id,
+      metadata: { order_number: order.order_number, reason: reason || null },
+      ipAddress: actor.ipAddress || null,
+    });
+    return enrichOrder(order);
+  }
+
+  function buildAdminStoreOrder(meta) {
+    const order = tables.orders.get(meta.order_id);
+    if (!order) return null;
+    const enriched = enrichStoreOrder(order);
+    const account = tables.customer_accounts.get(meta.customer_account_id);
+    const customer = account ? tables.customers.get(account.customer_id) : null;
+    return {
+      ...enriched,
+      customer_email: account ? account.email : null,
+      customer_phone: customer ? customer.phone : null,
+      fulfillment_status: currentFulfillmentStatus(order),
+      history: getStatusHistory(order.id),
+    };
+  }
+
+  function listStoreOrdersAdmin({ status, fulfillment } = {}) {
+    const results = [];
+    for (const meta of tables.store_orders.values()) {
+      const item = buildAdminStoreOrder(meta);
+      if (!item) continue;
+      if (status && item.status !== status) continue;
+      if (fulfillment && item.fulfillment_status !== fulfillment) continue;
+      results.push(item);
+    }
+    results.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return results;
+  }
+
+  function getStoreOrderAdmin(orderId) {
+    const meta = tables.store_orders.get(String(orderId || ''));
+    return meta ? buildAdminStoreOrder(meta) : null;
+  }
+
+  function getStoreOrderContact(orderId) {
+    const meta = tables.store_orders.get(String(orderId || ''));
+    if (!meta) return null;
+    const account = tables.customer_accounts.get(meta.customer_account_id);
+    return account ? buildCustomerSession(account) : null;
+  }
+
+  function updateStoreOrderStatus(orderId, status, note = null, actor = {}) {
+    const meta = tables.store_orders.get(String(orderId || ''));
+    if (!meta) {
+      throw new StoreError('Pedido da loja nao encontrado.', 404, 'ORDER_NOT_FOUND');
+    }
+    if (!FULFILLMENT_STATUSES.includes(status)) {
+      throw new StoreError('Status de atendimento invalido.', 400, 'INVALID_STATUS');
+    }
+    if (status === 'CANCELADO') {
+      cancelOrder(orderId, { reason: note, actor });
+      return buildAdminStoreOrder(meta);
+    }
+    const order = tables.orders.get(meta.order_id);
+    if (order.status === 'CANCELADO') {
+      throw new StoreError('Pedido cancelado nao pode mudar de status.', 409, 'ORDER_CANCELLED');
+    }
+    addStatusHistory(order.id, status, note, actor.adminId || null);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'STORE_ORDER_STATUS_UPDATED',
+      entityType: 'orders',
+      entityId: order.id,
+      metadata: { status },
+      ipAddress: actor.ipAddress || null,
+    });
+    return buildAdminStoreOrder(meta);
+  }
+
+  /**
+   * Cancela pedidos da loja ainda PENDENTES criados ha mais de maxAgeMinutes,
+   * devolvendo o estoque reservado. Retorna os pedidos cancelados.
+   */
+  function expireUnpaidOrders(maxAgeMinutes, now = new Date()) {
+    const limit = new Date(now.getTime() - Number(maxAgeMinutes) * 60 * 1000).toISOString();
+    const expired = [];
+    for (const meta of tables.store_orders.values()) {
+      const order = tables.orders.get(meta.order_id);
+      if (!order || order.status !== 'PENDENTE') continue;
+      if (order.created_at > limit) continue;
+      cancelOrder(order.id, { reason: 'Cancelado automaticamente: pagamento nao confirmado no prazo.' });
+      expired.push(buildAdminStoreOrder(meta));
+    }
+    return expired;
+  }
+
+  /* --- Recuperacao de senha --- */
+
+  function hashToken(raw) {
+    return createHash('sha256').update(String(raw)).digest('hex');
+  }
+
+  function createPasswordResetToken(email, { ttlMinutes = 60, ipAddress = null } = {}) {
+    const account = findAccountByEmail(email);
+    if (!account || !account.is_active) return null;
+    const now = new Date();
+    for (const t of tables.password_reset_tokens.values()) {
+      if (t.customer_account_id === account.id && !t.used_at) t.used_at = now.toISOString();
+    }
+    const raw = randomBytes(32).toString('hex');
+    const record = {
+      id: randomUUID(),
+      customer_account_id: account.id,
+      token_hash: hashToken(raw),
+      expires_at: new Date(now.getTime() + ttlMinutes * 60 * 1000).toISOString(),
+      used_at: null,
+      created_at: now.toISOString(),
+    };
+    tables.password_reset_tokens.set(record.token_hash, record);
+    recordAudit({
+      action: 'STORE_PASSWORD_RESET_REQUESTED',
+      entityType: 'customer_accounts',
+      entityId: account.id,
+      metadata: {},
+      ipAddress,
+    });
+    return { token: raw, expires_at: record.expires_at, session: buildCustomerSession(account) };
+  }
+
+  function resetPasswordWithToken(rawToken, newPassword, { ipAddress = null } = {}) {
+    const record = tables.password_reset_tokens.get(hashToken(rawToken));
+    const nowIso = new Date().toISOString();
+    if (!record || record.used_at || record.expires_at < nowIso) {
+      throw new StoreError('Link de redefinicao invalido ou expirado.', 400, 'RESET_TOKEN_INVALID');
+    }
+    const account = tables.customer_accounts.get(record.customer_account_id);
+    if (!account || !account.is_active) {
+      throw new StoreError('Link de redefinicao invalido ou expirado.', 400, 'RESET_TOKEN_INVALID');
+    }
+    account.password_hash = hashPassword(newPassword);
+    account.updated_at = nowIso;
+    record.used_at = nowIso;
+    recordAudit({
+      action: 'STORE_PASSWORD_RESET_COMPLETED',
+      entityType: 'customer_accounts',
+      entityId: account.id,
+      metadata: {},
+      ipAddress,
+    });
+    return buildCustomerSession(account);
+  }
+
+  /* --- LGPD: consentimento, portabilidade e exclusao --- */
+
+  function recordConsent(accountId, { purpose, granted = true, policyVersion = '1.0', ipAddress = null }) {
+    const record = {
+      id: randomUUID(),
+      customer_account_id: accountId || null,
+      purpose,
+      granted: Boolean(granted),
+      policy_version: String(policyVersion).slice(0, 20),
+      ip_address: ipAddress,
+      created_at: new Date().toISOString(),
+    };
+    tables.lgpd_consents.push(record);
+    return cloneRecord(record);
+  }
+
+  function exportCustomerData(accountId) {
+    const account = tables.customer_accounts.get(String(accountId || ''));
+    if (!account || !account.is_active) {
+      throw new StoreError('Conta nao encontrada.', 404, 'ACCOUNT_NOT_FOUND');
+    }
+    const customer = tables.customers.get(account.customer_id);
+    return {
+      generated_at: new Date().toISOString(),
+      account: {
+        id: account.id,
+        email: account.email,
+        created_at: account.created_at,
+        last_login_at: account.last_login_at,
+      },
+      customer: customer
+        ? {
+            name: customer.name,
+            email: customer.email,
+            phone: customer.phone,
+            document: customer.document,
+            address: customer.address,
+            city: customer.city,
+            state: customer.state,
+          }
+        : null,
+      orders: listStoreOrdersForAccount(account.id),
+      consents: tables.lgpd_consents
+        .filter((c) => c.customer_account_id === account.id)
+        .map(cloneRecord),
+    };
+  }
+
+  function deleteCustomerAccount(accountId, { ipAddress = null } = {}) {
+    const account = tables.customer_accounts.get(String(accountId || ''));
+    if (!account || !account.is_active) {
+      throw new StoreError('Conta nao encontrada.', 404, 'ACCOUNT_NOT_FOUND');
+    }
+    // Pedidos pendentes sao cancelados; historico pago e mantido por obrigacao fiscal, mas anonimizado
+    for (const meta of tables.store_orders.values()) {
+      if (meta.customer_account_id !== account.id) continue;
+      const order = tables.orders.get(meta.order_id);
+      if (order && order.status === 'PENDENTE') {
+        cancelOrder(order.id, { reason: 'Conta excluida pelo titular (LGPD).' });
+      }
+      meta.delivery_address = meta.delivery_method === 'ENTREGA' ? 'Endereco removido (LGPD)' : null;
+      meta.customer_notes = null;
+    }
+    const customer = tables.customers.get(account.customer_id);
+    const now = new Date().toISOString();
+    if (customer) {
+      Object.assign(customer, {
+        name: 'Cliente removido (LGPD)',
+        email: null,
+        phone: null,
+        document: null,
+        address: null,
+        city: null,
+        state: null,
+        notes: 'Dados pessoais anonimizados a pedido do titular.',
+        is_active: false,
+        updated_at: now,
+      });
+    }
+    account.email = `removido-${account.id}@anonimizado.invalid`;
+    account.password_hash = hashPassword(randomBytes(24).toString('hex'));
+    account.is_active = false;
+    account.updated_at = now;
+    recordConsent(account.id, { purpose: 'EXCLUSAO_DE_DADOS', granted: true, ipAddress });
+    recordAudit({
+      action: 'STORE_ACCOUNT_DELETED',
+      entityType: 'customer_accounts',
+      entityId: account.id,
+      metadata: {},
+      ipAddress,
+    });
+    return { deleted: true };
+  }
+
+  /* --- Pagamentos via provedor externo (webhook Mercado Pago) --- */
+
+  /**
+   * Registra evento de pagamento do provedor de forma idempotente.
+   * status: APROVADO | RECUSADO | PENDENTE | CANCELADO
+   */
+  function recordProviderPayment({
+    provider,
+    externalEventId,
+    eventType = 'payment',
+    orderId,
+    providerRef = null,
+    status,
+    method = null,
+    amount = null,
+    payload = null,
+  }) {
+    const key = `${provider}:${externalEventId}`;
+    if (tables.payment_webhook_events.has(key)) {
+      return { duplicate: true, order: null, payment: null };
+    }
+    const meta = tables.store_orders.get(String(orderId || ''));
+    const order = meta ? tables.orders.get(meta.order_id) : null;
+    const now = new Date().toISOString();
+    let payment = null;
+    const existingPayment = order && providerRef
+      ? [...tables.payments.values()].find((p) => p.provider === provider && p.provider_ref === providerRef)
+      : null;
+    if (existingPayment) {
+      // Mesmo pagamento no provedor (ex.: pending -> approved): atualiza o registro
+      existingPayment.status = status;
+      existingPayment.method = method || existingPayment.method;
+      existingPayment.failure_reason = status === 'RECUSADO' ? 'Pagamento recusado pelo provedor.' : null;
+      existingPayment.paid_at = status === 'APROVADO' ? existingPayment.paid_at || now : existingPayment.paid_at;
+      existingPayment.updated_at = now;
+      payment = existingPayment;
+      if (status === 'APROVADO' && order.status === 'PENDENTE') {
+        markOrderPaid(order, payment.method);
+      }
+    } else if (order) {
+      payment = {
+        id: randomUUID(),
+        order_id: order.id,
+        method: method || order.payment_method,
+        status,
+        amount: amount !== null ? roundMoney(amount) : order.total_amount,
+        provider,
+        provider_ref: providerRef,
+        failure_reason: status === 'RECUSADO' ? 'Pagamento recusado pelo provedor.' : null,
+        paid_at: status === 'APROVADO' ? now : null,
+        created_at: now,
+        updated_at: now,
+      };
+      tables.payments.set(payment.id, payment);
+      if (status === 'APROVADO' && order.status === 'PENDENTE') {
+        markOrderPaid(order, payment.method);
+      }
+    }
+    tables.payment_webhook_events.set(key, {
+      id: randomUUID(),
+      provider,
+      external_event_id: String(externalEventId),
+      event_type: eventType,
+      payment_id: payment ? payment.id : null,
+      payload: payload || {},
+      processed_at: now,
+      created_at: now,
+    });
+    return {
+      duplicate: false,
+      payment: payment ? cloneRecord(payment) : null,
+      order: order ? enrichStoreOrder(order) : null,
+    };
+  }
+
+  /**
+   * Processa pagamento no gateway SIMULADO (ambiente de desenvolvimento).
+   * Regra de teste: cartao com final 0002 e recusado; demais metodos sao aprovados.
+   */
+  function payStoreOrder(orderId, accountId, paymentData, meta = {}) {
+    const metaRecord = tables.store_orders.get(String(orderId || ''));
+    if (!metaRecord || metaRecord.customer_account_id !== accountId) {
+      throw new StoreError('Pedido nao encontrado.', 404, 'ORDER_NOT_FOUND');
+    }
+    const order = tables.orders.get(metaRecord.order_id);
+    if (order.status === 'PAGO') {
+      throw new StoreError('Este pedido ja foi pago.', 409, 'ORDER_ALREADY_PAID');
+    }
+    if (order.status === 'CANCELADO') {
+      throw new StoreError('Este pedido foi cancelado.', 409, 'ORDER_CANCELLED');
+    }
+
+    const now = new Date().toISOString();
+    const declined = paymentData.card_last4 === '0002';
+    const payment = {
+      id: randomUUID(),
+      order_id: order.id,
+      method: paymentData.method,
+      status: declined ? 'RECUSADO' : 'APROVADO',
+      amount: order.total_amount,
+      provider: 'SIMULADO',
+      provider_ref: `SIM-${randomUUID().slice(0, 8).toUpperCase()}`,
+      failure_reason: declined ? 'Pagamento recusado pela operadora (simulacao).' : null,
+      paid_at: declined ? null : now,
+      created_at: now,
+      updated_at: now,
+    };
+
+    for (const p of tables.payments.values()) {
+      if (p.order_id === order.id && p.status === 'PENDENTE') {
+        p.status = 'CANCELADO';
+        p.updated_at = now;
+      }
+    }
+    tables.payments.set(payment.id, payment);
+
+    if (!declined) {
+      markOrderPaid(order, paymentData.method, meta);
+    }
+
+    recordAudit({
+      action: declined ? 'STORE_PAYMENT_DECLINED' : 'STORE_PAYMENT_APPROVED',
+      entityType: 'payments',
+      entityId: payment.id,
+      metadata: { order_number: order.order_number, method: payment.method, amount: payment.amount },
+      ipAddress: meta.ipAddress || null,
+    });
+
+    return { payment: cloneRecord(payment), order: enrichStoreOrder(order) };
+  }
+
+  function enqueueNotification({ recipient, subject, body, eventType, orderId = null }) {
+    const record = {
+      id: randomUUID(),
+      channel: 'EMAIL',
+      recipient: String(recipient),
+      subject: String(subject).slice(0, 255),
+      body: String(body),
+      status: 'PENDENTE',
+      event_type: String(eventType),
+      order_id: orderId,
+      attempts: 0,
+      last_error: null,
+      sent_at: null,
+      created_at: new Date().toISOString(),
+    };
+    tables.notification_outbox.push(record);
+    return cloneRecord(record);
+  }
+
+  function markNotification(id, { status, error = null }) {
+    const record = tables.notification_outbox.find((n) => n.id === id);
+    if (!record) return null;
+    record.status = status;
+    record.attempts += 1;
+    record.last_error = error ? String(error).slice(0, 255) : null;
+    record.sent_at = status === 'ENVIADO' ? new Date().toISOString() : record.sent_at;
+    return cloneRecord(record);
+  }
+
+  function listNotifications({ status, orderId } = {}) {
+    return tables.notification_outbox
+      .filter((n) => (!status || n.status === status) && (!orderId || n.order_id === orderId))
+      .map(cloneRecord)
+      .reverse();
+  }
+
+  /* --- Painel Executivo (Dashboard Consolidado) --- */
+
+  function getDashboard({ from, to } = {}) {
+    const fromDate = typeof from === 'string' && from.trim() ? from.trim() : null;
+    const toDate = typeof to === 'string' && to.trim() ? to.trim() : null;
+
+    let faturamentoBruto = 0;
+    let custosTotais = 0;
+    let totalEntradas = 0;
+    let totalSaidas = 0;
+    let entradasPendentes = 0;
+    let saidasPendentes = 0;
+
+    const monthlyMap = new Map();
+    const classificationMap = new Map();
+    const filteredEntries = [];
+
+    for (const entry of tables.financial_entries.values()) {
+      if (fromDate && entry.competence_date < fromDate) continue;
+      if (toDate && entry.competence_date > toDate) continue;
+
+      filteredEntries.push(entry);
+
+      const monthKey = entry.competence_date.slice(0, 7);
+      if (!monthlyMap.has(monthKey)) {
+        monthlyMap.set(monthKey, {
+          month: monthKey,
+          entradas: 0,
+          saidas: 0,
+          faturamento: 0,
+          custos: 0,
+          saldo: 0,
+        });
+      }
+      const mBucket = monthlyMap.get(monthKey);
+
+      if (entry.status !== 'CANCELADO') {
+        const prevClassTotal = classificationMap.get(entry.classification) || 0;
+        classificationMap.set(entry.classification, roundMoney(prevClassTotal + entry.amount));
+      }
+
+      if (
+        entry.entry_type === 'ENTRADA' &&
+        entry.classification === 'FATURAMENTO' &&
+        entry.status !== 'CANCELADO'
+      ) {
+        faturamentoBruto = roundMoney(faturamentoBruto + entry.amount);
+        mBucket.faturamento = roundMoney(mBucket.faturamento + entry.amount);
+      }
+
+      if (
+        entry.entry_type === 'SAIDA' &&
+        COST_CLASSIFICATIONS.has(entry.classification) &&
+        entry.status === 'PAGO'
+      ) {
+        custosTotais = roundMoney(custosTotais + entry.amount);
+        mBucket.custos = roundMoney(mBucket.custos + entry.amount);
+      }
+
+      if (entry.entry_type === 'ENTRADA') {
+        if (entry.status === 'PAGO') {
+          totalEntradas = roundMoney(totalEntradas + entry.amount);
+          mBucket.entradas = roundMoney(mBucket.entradas + entry.amount);
+        } else if (entry.status === 'PENDENTE') {
+          entradasPendentes = roundMoney(entradasPendentes + entry.amount);
+        }
+      } else if (entry.entry_type === 'SAIDA') {
+        if (entry.status === 'PAGO') {
+          totalSaidas = roundMoney(totalSaidas + entry.amount);
+          mBucket.saidas = roundMoney(mBucket.saidas + entry.amount);
+        } else if (entry.status === 'PENDENTE') {
+          saidasPendentes = roundMoney(saidasPendentes + entry.amount);
+        }
+      }
+    }
+
+    const saldoLiquido = roundMoney(totalEntradas - totalSaidas);
+    const baseReceita = faturamentoBruto > 0 ? faturamentoBruto : totalEntradas;
+    const margemLiquidaPct =
+      baseReceita > 0 ? roundMoney((saldoLiquido / baseReceita) * 100) : 0;
+
+    // Ticket Medio sobre pedidos nao cancelados no periodo
+    let sumOrdersTotal = 0;
+    let validOrdersCount = 0;
+    for (const order of tables.orders.values()) {
+      if (order.status === 'CANCELADO') continue;
+      const orderDate = order.competence_date || order.occurred_at.slice(0, 10);
+      if (fromDate && orderDate < fromDate) continue;
+      if (toDate && orderDate > toDate) continue;
+      sumOrdersTotal = roundMoney(sumOrdersTotal + order.total_amount);
+      validOrdersCount += 1;
+    }
+    const ticketMedio = validOrdersCount > 0 ? roundMoney(sumOrdersTotal / validOrdersCount) : 0;
+
+    // Clientes ativos
+    let clientesAtivos = 0;
+    for (const customer of tables.customers.values()) {
+      if (customer.is_active) {
+        clientesAtivos += 1;
+      }
+    }
+
+    // Produtos em estoque baixo
+    const estoqueBaixo = [];
+    for (const product of tables.products.values()) {
+      if (product.is_active && product.stock_qty <= product.min_stock_qty) {
+        estoqueBaixo.push(enrichProduct(product));
+      }
+    }
+    estoqueBaixo.sort(
+      (a, b) => a.stock_qty - a.min_stock_qty - (b.stock_qty - b.min_stock_qty)
+    );
+
+    const seriesMensal = Array.from(monthlyMap.values())
+      .map((item) => ({
+        ...item,
+        saldo: roundMoney(item.entradas - item.saidas),
+      }))
+      .sort((a, b) => a.month.localeCompare(b.month));
+
+    const porClassificacao = Array.from(classificationMap.entries())
+      .map(([classification, total]) => ({ classification, total }))
+      .filter((item) => item.total > 0)
+      .sort((a, b) => b.total - a.total);
+
+    const ultimosLancamentos = filteredEntries
+      .sort(
+        (a, b) =>
+          b.competence_date.localeCompare(a.competence_date) ||
+          b.created_at.localeCompare(a.created_at)
+      )
+      .slice(0, 10)
+      .map(enrichFinancialEntry);
+
+    return {
+      kpis: {
+        faturamentoBruto,
+        custosTotais,
+        totalEntradas,
+        totalSaidas,
+        saldoLiquido,
+        entradasPendentes,
+        saidasPendentes,
+        margemLiquidaPct,
+        ticketMedio,
+        clientesAtivos,
+        produtosEstoqueBaixo: estoqueBaixo.length,
+      },
+      seriesMensal,
+      porClassificacao,
+      estoqueBaixo,
+      ultimosLancamentos,
+    };
+  }
+
+  /* --- Seed Inicial Realista da Confeitaria e Velas Artesanais Doce Luz --- */
+  if (seedDemo) {
+    const c1 = createCustomer({
+      name: 'Mariana Albuquerque Eventos',
+      document: '12345678909',
+      email: 'mariana@albuquerqueeventos.com.br',
+      phone: '(11) 99812-3401',
+      city: 'Sao Paulo',
+      state: 'SP',
+      address: 'Rua Oscar Freire, 812 - Jardins',
+      notes: 'Cliente recorrente de kits corporativos e lembrancas finas.',
+      is_active: true,
+    });
+
+    const c2 = createCustomer({
+      name: 'Cafeteria Grao Dourado Ltda',
+      document: '45891234000188',
+      email: 'compras@graodourado.com.br',
+      phone: '(11) 98744-1120',
+      city: 'Sao Paulo',
+      state: 'SP',
+      address: 'Av. Paulista, 1450 - Bela Vista',
+      notes: 'Reposicao quinzenal de brigadeiros belgas e bolos artesanais.',
+      is_active: true,
+    });
+
+    const c3 = createCustomer({
+      name: 'Helena Vasconcelos',
+      document: '98765432100',
+      email: 'helena.vasconcelos@email.com.br',
+      phone: '(19) 99123-7788',
+      city: 'Campinas',
+      state: 'SP',
+      address: 'Alameda das Magnolias, 210 - Cambui',
+      notes: 'Preferencia por embalagens presenteaveis com fita de cetim.',
+      is_active: true,
+    });
+
+    const c4 = createCustomer({
+      name: 'Atelie Casa Serena Presentes',
+      document: '31222444000155',
+      email: 'contato@casaserena.com.br',
+      phone: '(21) 99450-6070',
+      city: 'Rio de Janeiro',
+      state: 'RJ',
+      address: 'Rua Visconde de Piraja, 330 - Ipanema',
+      notes: 'Revenda parceira de kits sazonais Doce Luz.',
+      is_active: true,
+    });
+
+    const p1 = createProduct({
+      sku: 'DL-CX-BRIG-12',
+      name: 'Caixa Degustacao Brigadeiros Belgas (12 un)',
+      description:
+        'Selecao de 12 brigadeiros gourmet produzidos com chocolate belga Callebaut, pistache iraniano e caramelo salgado.',
+      category: 'CONFEITARIA_FINA',
+      unit: 'CX',
+      cost_price: 24.5,
+      sale_price: 68.0,
+      stock_qty: 45,
+      min_stock_qty: 8,
+      is_active: true,
+    });
+
+    const p2 = createProduct({
+      sku: 'DL-KIT-LUZ-01',
+      name: 'Kit Presente Doce Luz (Vela Baunilha + Trufas)',
+      description:
+        'Caixa rigida artesanal contendo 1 vela aromatica de cera vegetal de baunilha (180g) e 6 trufas meio amargo.',
+      category: 'KITS_PRESENTE',
+      unit: 'KIT',
+      cost_price: 42.0,
+      sale_price: 119.9,
+      stock_qty: 30,
+      min_stock_qty: 5,
+      is_active: true,
+    });
+
+    const p3 = createProduct({
+      sku: 'DL-BOLO-NOZ-KG',
+      name: 'Bolo Artesanal Nozes com Doce de Leite',
+      description:
+        'Massa amanteigada com nozes chilenas tostadas e duplo recheio de doce de leite artesanal cozido lentamente.',
+      category: 'BOLOS_ARTESANAIS',
+      unit: 'KG',
+      cost_price: 46.0,
+      sale_price: 115.0,
+      stock_qty: 18,
+      min_stock_qty: 4,
+      is_active: true,
+    });
+
+    // Produto propositalmente com estoque baixo apos vendas para demonstrar alerta no Painel Executivo
+    const p4 = createProduct({
+      sku: 'DL-PAO-MEL-UN',
+      name: 'Pao de Mel Especiarias Coberto 70% Cacau',
+      description:
+        'Receita tradicional com mel silvestre, cravo, canela, recheio cremoso e banho de chocolate 70% cacau.',
+      category: 'CONFEITARIA_FINA',
+      unit: 'UN',
+      cost_price: 4.8,
+      sale_price: 14.5,
+      stock_qty: 10,
+      min_stock_qty: 12,
+      is_active: true,
+    });
+
+    const p5 = createProduct({
+      sku: 'DL-VELA-LAV-180',
+      name: 'Vela Aromatica Cera de Coco Lavanda & Mel (180g)',
+      description:
+        'Vela artesanal 100% vegetal com pavio de algodao trancado em pote de vidro ambar reutilizavel.',
+      category: 'AROMAS_E_VELAS',
+      unit: 'UN',
+      cost_price: 19.2,
+      sale_price: 54.0,
+      stock_qty: 24,
+      min_stock_qty: 6,
+      is_active: true,
+    });
+
+    const p6 = createProduct({
+      sku: 'DL-BROWNIE-PCT',
+      name: 'Pacote Mini Brownies Flor de Sal (200g)',
+      description:
+        'Cubos de brownie denso com casquinha crocante, gotas meio amargo e finalizacao em flor de sal.',
+      category: 'CONFEITARIA_FINA',
+      unit: 'PCT',
+      cost_price: 11.5,
+      sale_price: 32.0,
+      stock_qty: 30,
+      min_stock_qty: 10,
+      is_active: true,
+    });
+
+    // Catalogo 1: Publicado na Vitrine Publica
+    createCatalog({
+      slug: 'colecao-presentes-doce-luz',
+      title: 'Colecao Presentes & Confeitaria Doce Luz',
+      description:
+        'Doces finos artesanais, bolos de celebracao e kits presenteaveis feitos a mao sob encomenda.',
+      theme_accent: '#B45309',
+      is_published: true,
+      valid_until: formatOffsetDate(3, 28),
+      items: [
+        { product_id: p2.id, custom_price: 114.9, featured: true, sort_order: 0 },
+        { product_id: p1.id, custom_price: null, featured: true, sort_order: 1 },
+        { product_id: p3.id, custom_price: null, featured: false, sort_order: 2 },
+        { product_id: p5.id, custom_price: 49.9, featured: false, sort_order: 3 },
+        { product_id: p6.id, custom_price: null, featured: false, sort_order: 4 },
+      ],
+    });
+
+    // Catalogo 2: Rascunho interno corporativo (nao deve aparecer na vitrine publica)
+    createCatalog({
+      slug: 'catalogo-corporativo-fim-de-ano',
+      title: 'Linha Corporativa & Eventos Exclusivos (Rascunho)',
+      description: 'Tabela interna em preparacao para brindes empresariais acima de 30 unidades.',
+      theme_accent: '#78350F',
+      is_published: false,
+      valid_until: null,
+      items: [
+        { product_id: p2.id, custom_price: 105.0, featured: true, sort_order: 0 },
+        { product_id: p4.id, custom_price: 12.9, featured: false, sort_order: 1 },
+      ],
+    });
+
+    // Historico financeiro e pedidos distribuidos nos ultimos 3 meses + mes atual
+    const dateM2 = formatOffsetDate(-2, 12);
+    const dateM2Cost = formatOffsetDate(-2, 5);
+    const dateM1 = formatOffsetDate(-1, 14);
+    const dateM1Cost = formatOffsetDate(-1, 6);
+    const dateM0Early = formatOffsetDate(0, 3);
+    const dateM0Mid = formatOffsetDate(0, 8);
+
+    // Mes -2: Custos fixos + Pedido 1
+    createFinancialEntry({
+      entry_type: 'SAIDA',
+      classification: 'CUSTO_FIXO',
+      status: 'PAGO',
+      description: 'Aluguel e Condominio Cozinha Artesanal',
+      amount: 1450.0,
+      payment_method: 'PIX',
+      competence_date: dateM2Cost,
+      notes: 'Despesa fixa mensal do atelie de producao.',
+    });
+
+    createOrder({
+      customer_id: c1.id,
+      payment_method: 'PIX',
+      discount_amount: 40.0,
+      status: 'PAGO',
+      competence_date: dateM2,
+      notes: 'Encomenda evento corporativo trimestral.',
+      items: [
+        { product_id: p2.id, quantity: 10, unit_price: 119.9 },
+        { product_id: p1.id, quantity: 8, unit_price: 68.0 },
+      ],
+    });
+
+    // Mes -1: Custos fixos + Despesa operacional + Pedido 2
+    createFinancialEntry({
+      entry_type: 'SAIDA',
+      classification: 'CUSTO_FIXO',
+      status: 'PAGO',
+      description: 'Aluguel e Condominio Cozinha Artesanal',
+      amount: 1450.0,
+      payment_method: 'PIX',
+      competence_date: dateM1Cost,
+    });
+
+    createFinancialEntry({
+      entry_type: 'SAIDA',
+      classification: 'DESPESA_OPERACIONAL',
+      status: 'PAGO',
+      description: 'Embalagens Rigidas, Fitas de Cetim e Etiquetas',
+      amount: 380.0,
+      payment_method: 'CARTAO_CREDITO',
+      competence_date: dateM1,
+    });
+
+    createOrder({
+      customer_id: c2.id,
+      payment_method: 'BOLETO',
+      discount_amount: 0,
+      status: 'PAGO',
+      competence_date: dateM1,
+      notes: 'Fornecimento mensal cafeteria parceira.',
+      items: [
+        { product_id: p1.id, quantity: 12, unit_price: 68.0 },
+        { product_id: p3.id, quantity: 6, unit_price: 115.0 },
+        { product_id: p6.id, quantity: 10, unit_price: 32.0 },
+      ],
+    });
+
+    // Mes atual (0): Custos fixos + Pedido pago + Pedido pendente + Despesa pendente
+    createFinancialEntry({
+      entry_type: 'SAIDA',
+      classification: 'CUSTO_FIXO',
+      status: 'PAGO',
+      description: 'Aluguel, Energia Eletrica e Gas Industrial',
+      amount: 1620.0,
+      payment_method: 'TRANSFERENCIA',
+      competence_date: dateM0Early,
+    });
+
+    createOrder({
+      customer_id: c3.id,
+      payment_method: 'CARTAO_CREDITO',
+      discount_amount: 19.6,
+      status: 'PAGO',
+      competence_date: dateM0Early,
+      notes: 'Presentes aniversario familiar.',
+      items: [
+        { product_id: p2.id, quantity: 4, unit_price: 119.9 },
+        { product_id: p5.id, quantity: 5, unit_price: 54.0 },
+        { product_id: p4.id, quantity: 4, unit_price: 14.5 },
+      ],
+    });
+
+    createOrder({
+      customer_id: c4.id,
+      payment_method: 'BOLETO',
+      discount_amount: 0,
+      status: 'PENDENTE',
+      competence_date: dateM0Mid,
+      notes: 'Pedido revenda faturado para 15 dias.',
+      items: [
+        { product_id: p5.id, quantity: 6, unit_price: 54.0 },
+        { product_id: p6.id, quantity: 8, unit_price: 32.0 },
+      ],
+    });
+
+    createFinancialEntry({
+      entry_type: 'SAIDA',
+      classification: 'DESPESA_OPERACIONAL',
+      status: 'PENDENTE',
+      description: 'Manutencao Preventiva Forno Convector',
+      amount: 290.0,
+      payment_method: 'BOLETO',
+      competence_date: dateM0Mid,
+    });
+  }
+
+  /* --- Snapshot para persistencia PostgreSQL (src/backend/db/pg-persistence.mjs) --- */
+
+  const SNAPSHOT_KEYS = {
+    password_reset_tokens: (r) => r.token_hash,
+    payment_webhook_events: (r) => `${r.provider}:${r.external_event_id}`,
+    store_orders: (r) => r.order_id,
+  };
+
+  function exportSnapshot() {
+    const snapshot = {};
+    for (const [name, table] of Object.entries(tables)) {
+      snapshot[name] = Array.isArray(table) ? table.map(cloneRecord) : [...table.values()].map(cloneRecord);
+    }
+    return snapshot;
+  }
+
+  /**
+   * Substitui o conteudo das tabelas informadas (tabelas ausentes permanecem intactas).
+   */
+  function importSnapshot(snapshot) {
+    for (const [name, rows] of Object.entries(snapshot || {})) {
+      if (!(name in tables) || !Array.isArray(rows)) continue;
+      if (Array.isArray(tables[name])) {
+        tables[name] = rows.map(cloneRecord);
+      } else {
+        const keyOf = SNAPSHOT_KEYS[name] || ((r) => r.id);
+        tables[name] = new Map(rows.map((r) => [keyOf(r), cloneRecord(r)]));
+      }
+    }
+    let maxSeq = orderSequence;
+    for (const order of tables.orders.values()) {
+      const match = /-(\d+)$/.exec(String(order.order_number || ''));
+      if (match) maxSeq = Math.max(maxSeq, Number(match[1]));
+    }
+    orderSequence = maxSeq;
+  }
+
+  return {
+    mode: 'migrations-only-memory-adapter',
+    exportSnapshot,
+    importSnapshot,
+    sqlQueries: SQL_QUERIES,
+    authenticateAdmin,
+    getAdminById,
+    listCustomers,
+    getCustomerById,
+    createCustomer,
+    updateCustomer,
+    deleteCustomer,
+    listProducts,
+    getProductById,
+    createProduct,
+    updateProduct,
+    deleteProduct,
+    listCatalogs,
+    getCatalogById,
+    createCatalog,
+    updateCatalog,
+    deleteCatalog,
+    getPublicCatalogs,
+    getPublicCatalogBySlug,
+    listFinancialEntries,
+    getFinancialEntryById,
+    createFinancialEntry,
+    updateFinancialEntry,
+    deleteFinancialEntry,
+    listOrders,
+    createOrder,
+    getDashboard,
+    registerCustomerAccount,
+    authenticateCustomer,
+    getCustomerAccount,
+    createStoreOrder,
+    listStoreOrdersForAccount,
+    getStoreOrderForAccount,
+    payStoreOrder,
+    cancelOrder,
+    listStoreOrdersAdmin,
+    getStoreOrderAdmin,
+    getStoreOrderContact,
+    updateStoreOrderStatus,
+    expireUnpaidOrders,
+    createPasswordResetToken,
+    resetPasswordWithToken,
+    recordConsent,
+    exportCustomerData,
+    deleteCustomerAccount,
+    recordProviderPayment,
+    enqueueNotification,
+    markNotification,
+    listNotifications,
+    getAuditLogs: () => cloneRecord(tables.audit_logs),
+  };
+}

@@ -1,0 +1,23 @@
+{
+  "name": "doce-luz-erp",
+  "version": "1.0.0",
+  "description": "Sistema Web e Mobile-First para controle de faturamento, custos, entradas, saidas, clientes, produtos e catalogos - Doce Luz",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/backend/server.mjs",
+    "dev": "node --watch src/backend/server.mjs",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:status": "node scripts/migrate.mjs --status",
+    "test": "node --test tests/*.test.mjs",
+    "test:dba": "node --test tests/dba.test.mjs",
+    "test:security": "node --test tests/security.test.mjs",
+    "test:backend": "node --test tests/backend.test.mjs",
+    "test:frontend": "node --test tests/frontend.test.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}

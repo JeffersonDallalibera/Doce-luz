@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#B45309">
+  <meta name="description" content="Doce Luz - Sistema Web e Mobile-First para gestao de faturamento, custos, entradas, saidas, produtos, clientes e vitrine publica de catalogos.">
+  <title>Doce Luz | Gestao Financeira e Catalogos</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+  <div id="app-root" class="app-root mode-public">
+    <!-- Sidebar Lateral Fixa (Visivel em Desktop >= 768px no modo Admin) -->
+    <aside id="sidebar" class="sidebar" aria-label="Navegacao Administrativa">
+      <div class="sidebar-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2"></path>
+            <path d="M12 20v2"></path>
+            <path d="m4.93 4.93 1.41 1.41"></path>
+            <path d="m17.66 17.66 1.41 1.41"></path>
+            <path d="M2 12h2"></path>
+            <path d="M20 12h2"></path>
+            <path d="m6.34 17.66-1.41 1.41"></path>
+            <path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <span class="brand-name">Doce Luz</span>
+          <span class="brand-subtitle">Gestao &amp; Artesanato</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Secoes do Sistema">
+        <a href="#painel" class="sidebar-link" data-nav="painel">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="9" rx="1"></rect>
+            <rect x="14" y="3" width="7" height="5" rx="1"></rect>
+            <rect x="14" y="12" width="7" height="9" rx="1"></rect>
+            <rect x="3" y="16" width="7" height="5" rx="1"></rect>
+          </svg>
+          <span>Painel Executivo</span>
+        </a>
+        <a href="#financeiro" class="sidebar-link" data-nav="financeiro">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="1" x2="12" y2="23"></line>
+            <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+          </svg>
+          <span>Financeiro &amp; Vendas</span>
+        </a>
+        <a href="#produtos" class="sidebar-link" data-nav="produtos">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m7.5 4.27 9 5.15"></path>
+            <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path>
+            <path d="m3.3 7 8.7 5 8.7-5"></path>
+            <path d="M12 22V12"></path>
+          </svg>
+          <span>Produtos &amp; Estoque</span>
+        </a>
+        <a href="#clientes" class="sidebar-link" data-nav="clientes">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+            <circle cx="9" cy="7" r="4"></circle>
+            <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+            <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+          </svg>
+          <span>Clientes</span>
+        </a>
+        <a href="#catalogos" class="sidebar-link" data-nav="catalogos">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path>
+          </svg>
+          <span>Catalogos</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <a href="#vitrine" class="btn btn-outline btn-block sidebar-vitrine-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+            <polyline points="9 22 9 12 15 12 15 22"></polyline>
+          </svg>
+          <span>Abrir Vitrine Publica</span>
+        </a>
+        <div class="sidebar-user-box">
+          <div class="sidebar-user-meta">
+            <strong id="sidebar-user-name">Administrador</strong>
+            <span id="sidebar-user-email">admin@doceluz.com.br</span>
+          </div>
+          <button type="button" id="btn-sidebar-logout" class="btn btn-ghost btn-sm" title="Encerrar sessao">
+            Sair
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Area Principal -->
+    <div class="workspace-shell">
+      <header id="topbar" class="topbar">
+        <a href="#painel" id="topbar-brand-link" class="topbar-brand">
+          <span class="brand-mark brand-mark-sm" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2"></path>
+              <path d="M12 20v2"></path>
+              <path d="m4.93 4.93 1.41 1.41"></path>
+              <path d="m17.66 17.66 1.41 1.41"></path>
+              <path d="M2 12h2"></path>
+              <path d="M20 12h2"></path>
+              <path d="m6.34 17.66-1.41 1.41"></path>
+              <path d="m19.07 4.93-1.41 1.41"></path>
+            </svg>
+          </span>
+          <span class="topbar-brand-text">
+            <strong>Doce Luz</strong>
+            <small id="topbar-section-label">Gestao</small>
+          </span>
+        </a>
+
+        <div class="topbar-actions">
+          <a href="#vitrine" id="topbar-vitrine-link" class="btn btn-outline btn-sm">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"></path>
+              <path d="M3 6h18"></path>
+              <path d="M16 10a4 4 0 0 1-8 0"></path>
+            </svg>
+            <span>Vitrine</span>
+          </a>
+          <a href="#login" id="topbar-admin-link" class="btn btn-ghost btn-sm hidden">
+            Acesso Admin
+          </a>
+          <button type="button" id="btn-topbar-logout" class="btn btn-ghost btn-sm" aria-label="Sair da conta administrativa">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+              <polyline points="16 17 21 12 16 7"></polyline>
+              <line x1="21" y1="12" x2="9" y2="12"></line>
+            </svg>
+            <span class="hide-xs">Sair</span>
+          </button>
+        </div>
+      </header>
+
+      <main id="main-view" class="main-view" tabindex="-1">
+        <div class="loading-state">
+          <p>[INFO] Inicializando aplicacao Doce Luz...</p>
+        </div>
+      </main>
+    </div>
+
+    <!-- Barra Inferior Mobile-First (5 Secoes Principais, oculta em >= 768px) -->
+    <nav id="bottom-nav" class="bottom-nav" aria-label="Navegacao Principal Mobile">
+      <a href="#painel" class="bottom-nav__item" data-nav="painel">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="9" rx="1"></rect>
+          <rect x="14" y="3" width="7" height="5" rx="1"></rect>
+          <rect x="14" y="12" width="7" height="9" rx="1"></rect>
+          <rect x="3" y="16" width="7" height="5" rx="1"></rect>
+        </svg>
+        <span>Painel</span>
+      </a>
+      <a href="#financeiro" class="bottom-nav__item" data-nav="financeiro">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="1" x2="12" y2="23"></line>
+          <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+        </svg>
+        <span>Financeiro</span>
+      </a>
+      <a href="#produtos" class="bottom-nav__item" data-nav="produtos">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m7.5 4.27 9 5.15"></path>
+          <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path>
+          <path d="m3.3 7 8.7 5 8.7-5"></path>
+          <path d="M12 22V12"></path>
+        </svg>
+        <span>Produtos</span>
+      </a>
+      <a href="#clientes" class="bottom-nav__item" data-nav="clientes">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+          <circle cx="9" cy="7" r="4"></circle>
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+          <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+        </svg>
+        <span>Clientes</span>
+      </a>
+      <a href="#catalogos" class="bottom-nav__item" data-nav="catalogos">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path>
+        </svg>
+        <span>Catalogos</span>
+      </a>
+    </nav>
+  </div>
+
+  <!-- Modal / Bottom-Sheet Nativo Acessivel -->
+  <dialog id="app-modal" class="modal-dialog" aria-labelledby="modal-title" closedby="any">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h1 id="modal-title" class="modal-title">Formulario</h1>
+        <button type="button" id="btn-modal-close" class="icon-btn" aria-label="Fechar janela modal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </dialog>
+
+  <!-- Regiao de Notificacoes (Toasts) -->
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="/js/app.mjs"></script>
+</body>
+</html>

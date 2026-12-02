@@ -28,6 +28,9 @@ const TABLE_ORDER = [
   'password_reset_tokens',
   'lgpd_consents',
   'payment_webhook_events',
+  'stock_movements',
+  'whatsapp_sellers',
+  'whatsapp_messages',
   'audit_logs',
 ];
 

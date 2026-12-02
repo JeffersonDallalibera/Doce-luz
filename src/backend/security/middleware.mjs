@@ -373,20 +373,63 @@ export function readJsonBody(req, maxBytes = 1048576) {
   });
 }
 
+const MAX_TRUST_PROXY_HOPS = 10;
+
+/**
+ * Normaliza a quantidade de proxies reversos confiaveis (TRUST_PROXY_HOPS).
+ * Valores invalidos, negativos ou ausentes resultam em 0 (nao confia em X-Forwarded-For).
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function parseTrustProxyHops(value) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n <= 0) return 0;
+  return Math.min(n, MAX_TRUST_PROXY_HOPS);
+}
+
 /**
  * Extrai IP do cliente de forma segura para rate limiting e auditoria.
+ *
+ * O cabecalho X-Forwarded-For e controlado pelo cliente: cada proxy apenas ACRESCENTA
+ * o IP de quem o contatou ao final da lista. Por isso a leitura e feita da direita para a
+ * esquerda, pulando exatamente `trustProxyHops` proxies confiaveis. Com 0 (padrao),
+ * o cabecalho e ignorado e vale o IP da conexao TCP.
+ *
+ * Exemplo com 1 proxy confiavel (Render): XFF "1.1.1.1, 203.0.113.9" + socket do proxy
+ * -> cadeia [1.1.1.1, 203.0.113.9, proxy] -> retorna 203.0.113.9 (o valor forjado e ignorado).
+ *
  * @param {import('node:http').IncomingMessage} req
+ * @param {number} [trustProxyHops=0]
  * @returns {string}
  */
-export function getClientIp(req) {
-  const forwarded = req?.headers?.['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    const firstIp = forwarded.split(',')[0].trim();
-    if (firstIp) {
-      return firstIp;
-    }
-  }
-  return req?.socket?.remoteAddress || '127.0.0.1';
+export function getClientIp(req, trustProxyHops = 0) {
+  const socketIp = normalizeIp(req?.socket?.remoteAddress) || '127.0.0.1';
+  const hops = parseTrustProxyHops(trustProxyHops);
+  if (hops === 0) return socketIp;
+
+  const header = req?.headers?.['x-forwarded-for'];
+  const raw = Array.isArray(header) ? header.join(',') : typeof header === 'string' ? header : '';
+  const forwarded = raw
+    .split(',')
+    .map((part) => normalizeIp(part))
+    .filter(Boolean);
+  const chain = [...forwarded, socketIp];
+  const index = Math.max(0, chain.length - 1 - hops);
+  return chain[index];
+}
+
+/**
+ * Normaliza um IP textual (remove espacos e prefixo IPv4-mapeado "::ffff:").
+ * Retorna string vazia para valores que nao parecem IP.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function normalizeIp(value) {
+  if (typeof value !== 'string') return '';
+  let ip = value.trim();
+  if (ip.toLowerCase().startsWith('::ffff:') && ip.includes('.')) ip = ip.slice(7);
+  if (!ip || ip.length > 45 || !/^[0-9a-fA-F:.]+$/.test(ip)) return '';
+  return ip;
 }
 
 /**

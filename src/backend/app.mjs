@@ -6,6 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { createMemoryStore, StoreError } from './store.mjs';
 import { createMailer } from './mailer.mjs';
 import { buildCatalogCsv, buildCatalogHtml } from './catalog-export.mjs';
+import {
+  createWhatsAppProvider,
+  extractInboundWhatsAppMessages,
+  verifyMetaWhatsAppSignature,
+  verifyWhatsAppWebhookToken,
+} from './whatsapp/provider.mjs';
+import { createWhatsAppService } from './whatsapp/service.mjs';
 import { signToken } from './security/crypto.mjs';
 import {
   applySecurityHeaders,
@@ -15,6 +22,7 @@ import {
   readJsonBody,
   readBinaryBody,
   getClientIp,
+  parseTrustProxyHops,
   buildAuthCookie,
   buildLogoutCookie,
 } from './security/middleware.mjs';
@@ -34,6 +42,9 @@ import {
   validateAccountDeletionInput,
   validateImageUploadPayload,
   IMAGE_UPLOAD_MAX_BYTES,
+  validateStockMovementInput,
+  validateWhatsAppSellerInput,
+  validateWhatsAppSimulateInput,
 } from './security/validation.mjs';
 import {
   verifyMercadoPagoSignature,
@@ -112,7 +123,13 @@ export function createApp({
   persistence = null,
   assetsDir = DEFAULT_ASSETS_DIR,
   uploadsDir = DEFAULT_UPLOADS_DIR,
+  whatsapp = {},
+  trustProxyHops = process.env.TRUST_PROXY_HOPS,
+  nodeEnv = process.env.NODE_ENV,
 } = {}) {
+  const isProduction = nodeEnv === 'production';
+  const proxyHops = parseTrustProxyHops(trustProxyHops);
+  const clientIp = (req) => getClientIp(req, proxyHops);
   const paymentMode = payments.mode || process.env.PAYMENT_MODE || 'simulated';
   const mercadoPago = payments.mercadoPago || null;
   const webhookSecret = payments.webhookSecret ?? process.env.MP_WEBHOOK_SECRET ?? '';
@@ -143,12 +160,37 @@ export function createApp({
   const assetsRoot = path.resolve(assetsDir);
   const uploadsRoot = path.resolve(uploadsDir);
 
+  const whatsappMode = whatsapp.mode || process.env.WHATSAPP_MODE || 'simulated';
+  const whatsappVerifyToken = whatsapp.verifyToken ?? process.env.WHATSAPP_VERIFY_TOKEN ?? '';
+  const whatsappAppSecret = whatsapp.appSecret ?? process.env.WHATSAPP_APP_SECRET ?? '';
+  const whatsappWebhookToken = whatsapp.webhookToken ?? process.env.WHATSAPP_WEBHOOK_TOKEN ?? '';
+  const whatsappAllowedGroup = whatsapp.allowedGroupJid ?? process.env.WHATSAPP_ALLOWED_GROUP_JID ?? '';
+  const whatsappAllowAnyGroupMember =
+    whatsapp.allowAnyGroupMember ?? (process.env.WHATSAPP_ALLOW_ANY_GROUP_MEMBER === 'true');
+  const whatsappProvider =
+    whatsapp.provider ||
+    createWhatsAppProvider({
+      mode: whatsappMode,
+      metaAccessToken: whatsapp.metaAccessToken ?? process.env.WHATSAPP_ACCESS_TOKEN ?? '',
+      metaPhoneNumberId: whatsapp.metaPhoneNumberId ?? process.env.WHATSAPP_PHONE_NUMBER_ID ?? '',
+      evolutionUrl: whatsapp.evolutionUrl ?? process.env.EVOLUTION_API_URL ?? '',
+      evolutionInstance: whatsapp.evolutionInstance ?? process.env.EVOLUTION_INSTANCE ?? 'doceluz',
+      evolutionApiKey: whatsapp.evolutionApiKey ?? process.env.EVOLUTION_API_KEY ?? '',
+    });
+  const whatsappService = createWhatsAppService({
+    store: resolvedStore,
+    provider: whatsappProvider,
+    allowedGroupJid: whatsappAllowedGroup,
+    allowAnyGroupMember: whatsappAllowAnyGroupMember,
+  });
+  const whatsappWebhookLimiter = createRateLimiter({ windowMs: 60 * 1000, maxRequests: 120 });
+
   function requireAdmin(req) {
     const auth = requireAdminAuth(req, secret);
     if (!auth.authenticated) {
       throw new HttpError(auth.status, auth.error);
     }
-    return { admin: auth.admin, actor: { adminId: auth.admin.id, ipAddress: getClientIp(req) } };
+    return { admin: auth.admin, actor: { adminId: auth.admin.id, ipAddress: clientIp(req) } };
   }
 
   function requireCustomer(req) {
@@ -225,7 +267,7 @@ export function createApp({
 
   /* Autenticacao Admin */
   route('POST', '/api/auth/login', async ({ req, res }) => {
-    const ip = getClientIp(req);
+    const ip = clientIp(req);
     enforceRate(adminLoginLimiter, `admin:${ip}`, res);
     const data = assertValid(validateLoginInput(await readJsonBody(req, 16 * 1024)));
     const admin = resolvedStore.authenticateAdmin(data.email, data.password, ip);
@@ -268,7 +310,7 @@ export function createApp({
 
   /* Loja Online - Conta do Cliente */
   route('POST', '/api/store/auth/register', async ({ req, res }) => {
-    const ip = getClientIp(req);
+    const ip = clientIp(req);
     enforceRate(customerAuthLimiter, `customer:${ip}`, res);
     const data = assertValid(validateCustomerSignupInput(await readJsonBody(req, 16 * 1024)));
     const session = resolvedStore.registerCustomerAccount(data, { ipAddress: ip });
@@ -297,7 +339,7 @@ export function createApp({
   });
 
   route('POST', '/api/store/auth/login', async ({ req, res }) => {
-    const ip = getClientIp(req);
+    const ip = clientIp(req);
     enforceRate(customerAuthLimiter, `customer:${ip}`, res);
     const data = assertValid(validateLoginInput(await readJsonBody(req, 16 * 1024)));
     const session = resolvedStore.authenticateCustomer(data.email, data.password, ip);
@@ -311,7 +353,7 @@ export function createApp({
 
   /* Loja Online - Recuperacao de senha (resposta neutra para nao revelar e-mails cadastrados) */
   route('POST', '/api/store/auth/forgot-password', async ({ req, res }) => {
-    const ip = getClientIp(req);
+    const ip = clientIp(req);
     enforceRate(passwordResetLimiter, `reset:${ip}`, res);
     const data = assertValid(validatePasswordResetRequestInput(await readJsonBody(req, 4 * 1024)));
     const result = resolvedStore.createPasswordResetToken(data.email, { ipAddress: ip });
@@ -325,7 +367,7 @@ export function createApp({
   });
 
   route('POST', '/api/store/auth/reset-password', async ({ req, res }) => {
-    const ip = getClientIp(req);
+    const ip = clientIp(req);
     enforceRate(passwordResetLimiter, `reset-confirm:${ip}`, res);
     const data = assertValid(validatePasswordResetConfirmInput(await readJsonBody(req, 4 * 1024)));
     const session = resolvedStore.resetPasswordWithToken(data.token, data.password, { ipAddress: ip });
@@ -340,7 +382,7 @@ export function createApp({
 
   route('DELETE', '/api/store/me', async ({ req, res }) => {
     const session = requireCustomer(req);
-    const ip = getClientIp(req);
+    const ip = clientIp(req);
     enforceRate(customerAuthLimiter, `customer:${ip}`, res);
     const data = assertValid(validateAccountDeletionInput(await readJsonBody(req, 4 * 1024)));
     if (!resolvedStore.authenticateCustomer(session.email, data.password, ip)) {
@@ -376,7 +418,7 @@ export function createApp({
     const session = requireCustomer(req);
     enforceRate(storeOrderLimiter, `order:${session.accountId}`, res);
     const data = assertValid(validateStoreOrderInput(await readJsonBody(req, 64 * 1024)));
-    const order = resolvedStore.createStoreOrder(data, session, { ipAddress: getClientIp(req) });
+    const order = resolvedStore.createStoreOrder(data, session, { ipAddress: clientIp(req) });
     await resolvedMailer.notifyNewOrder(order, session);
     return { __status: 201, order };
   });
@@ -405,7 +447,7 @@ export function createApp({
       validateStorePaymentInput(await readJsonBody(req, 16 * 1024), existing.payment_method)
     );
     const result = resolvedStore.payStoreOrder(params.id, session.accountId, data, {
-      ipAddress: getClientIp(req),
+      ipAddress: clientIp(req),
     });
     if (result.payment.status === 'APROVADO') {
       await resolvedMailer.notifyPaymentApproved(result.order, result.payment, session);
@@ -566,6 +608,153 @@ export function createApp({
   route('GET', '/api/notifications', ({ req, query }) => {
     requireAdmin(req);
     return { notifications: s.listNotifications({ status: query.get('status') || undefined }) };
+  });
+
+  /* Admin - Estoque Dinamico (Visao Geral, Reservas e Kardex de Movimentacoes) */
+  route('GET', '/api/stock/overview', ({ req, query }) => {
+    requireAdmin(req);
+    return s.getStockOverview({
+      search: query.get('search') || undefined,
+      status: query.get('status') || undefined,
+      category: query.get('category') || undefined,
+    });
+  });
+
+  route('GET', '/api/stock/movements', ({ req, query }) => {
+    requireAdmin(req);
+    return {
+      movements: s.listStockMovements({
+        product_id: query.get('product_id') || undefined,
+        type: query.get('type') || undefined,
+        source: query.get('source') || undefined,
+        from: query.get('from') || undefined,
+        to: query.get('to') || undefined,
+        limit: query.get('limit') || 100,
+      }),
+    };
+  });
+
+  route('POST', '/api/stock/movements', async ({ req }) => {
+    const { admin, actor } = requireAdmin(req);
+    const data = assertValid(validateStockMovementInput(await readJsonBody(req, 16 * 1024)));
+    return {
+      __status: 201,
+      ...s.recordStockMovement(data, { ...actor, source: 'ADMIN', actorLabel: admin.name || 'Administrador' }),
+    };
+  });
+
+  /* Admin - Central WhatsApp (Vendedores, Historico, Config e Simulador) */
+  crud('/api/whatsapp/sellers', {
+    list: s.listWhatsAppSellers,
+    get: s.getWhatsAppSellerById,
+    create: s.createWhatsAppSeller,
+    update: s.updateWhatsAppSeller,
+    remove: s.deleteWhatsAppSeller,
+    validate: validateWhatsAppSellerInput,
+    listKey: 'sellers',
+    entityKey: 'seller',
+  });
+
+  route('GET', '/api/whatsapp/messages', ({ req, query }) => {
+    requireAdmin(req);
+    return {
+      messages: s.listWhatsAppMessages({
+        limit: query.get('limit') || 80,
+        seller_id: query.get('seller_id') || undefined,
+      }),
+    };
+  });
+
+  route('GET', '/api/whatsapp/config', ({ req }) => {
+    requireAdmin(req);
+    return {
+      mode: whatsappMode,
+      allowedGroupJid: whatsappService.allowedGroupJid || '',
+      allowAnyGroupMember: whatsappAllowAnyGroupMember,
+      evolutionInstance: whatsapp.evolutionInstance ?? process.env.EVOLUTION_INSTANCE ?? 'doceluz',
+      webhookPath: '/api/webhooks/whatsapp',
+    };
+  });
+
+  route('POST', '/api/whatsapp/simulate', async ({ req }) => {
+    requireAdmin(req);
+    const data = assertValid(validateWhatsAppSimulateInput(await readJsonBody(req, 16 * 1024)));
+    const result = await whatsappService.processInboundMessage({
+      externalMessageId: `sim-${randomUUID()}`,
+      senderPhone: data.phone,
+      replyTarget: data.group_jid || data.phone,
+      groupJid: data.group_jid,
+      isGroup: Boolean(data.group_jid),
+      text: data.message,
+      sendReply: false,
+    });
+    return { result };
+  });
+
+  /**
+   * Autentica o webhook WhatsApp em TODOS os modos (fail-closed):
+   *  - meta: assinatura HMAC-SHA256 (X-Hub-Signature-256) com WHATSAPP_APP_SECRET.
+   *  - evolution: token compartilhado WHATSAPP_WEBHOOK_TOKEN no header X-Webhook-Token
+   *    (ou ?token= na URL do webhook global da Evolution).
+   *  - simulated: recusado em producao; fora de producao exige o token se ele estiver configurado.
+   */
+  function authenticateWhatsAppWebhook(req, rawBuf, query) {
+    if (whatsappMode === 'meta') {
+      const ok = verifyMetaWhatsAppSignature({
+        rawBody: rawBuf,
+        signatureHeader: req.headers['x-hub-signature-256'],
+        appSecret: whatsappAppSecret,
+      });
+      if (!ok) throw new HttpError(401, 'Assinatura do webhook Meta WhatsApp invalida.');
+      return;
+    }
+    if (whatsappMode === 'simulated' && isProduction) {
+      throw new HttpError(403, 'Webhook WhatsApp desabilitado no modo simulado em producao.');
+    }
+    if (whatsappMode === 'simulated' && !whatsappWebhookToken) return;
+    const provided = req.headers['x-webhook-token'] || query.get('token') || '';
+    if (!verifyWhatsAppWebhookToken(provided, whatsappWebhookToken)) {
+      throw new HttpError(401, 'Token do webhook WhatsApp invalido.');
+    }
+  }
+
+  /* Webhook Publico WhatsApp (Meta Cloud API + Evolution API v2) */
+  route('GET', '/api/webhooks/whatsapp', ({ res, query }) => {
+    const mode = query.get('hub.mode');
+    const token = query.get('hub.verify_token');
+    const challenge = query.get('hub.challenge') || '';
+    if (mode === 'subscribe' && whatsappVerifyToken && token === whatsappVerifyToken) {
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Length': Buffer.byteLength(challenge),
+      });
+      res.end(challenge);
+      return { __raw: true };
+    }
+    throw new HttpError(403, 'Verificacao do webhook WhatsApp recusada.');
+  });
+
+  route('POST', '/api/webhooks/whatsapp', async ({ req, res, query }) => {
+    enforceRate(whatsappWebhookLimiter, `wa:${clientIp(req)}`, res);
+    const rawBuf = await readBinaryBody(req, 256 * 1024);
+    authenticateWhatsAppWebhook(req, rawBuf, query);
+    let payload;
+    try {
+      payload = JSON.parse(rawBuf.toString('utf8'));
+    } catch {
+      throw new HttpError(400, 'Payload JSON do webhook WhatsApp invalido.');
+    }
+
+    const inbound = extractInboundWhatsAppMessages(whatsappMode, payload);
+    const processed = [];
+    for (const msg of inbound) {
+      const outcome = await whatsappService.processInboundMessage({
+        ...msg,
+        sendReply: true,
+      });
+      processed.push({ status: outcome.status, intent: outcome.intent || null, duplicate: Boolean(outcome.duplicate) });
+    }
+    return { received: true, count: processed.length, processed };
   });
 
   /* Admin - Gestao de Pedidos da Loja Online */

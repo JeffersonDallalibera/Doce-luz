@@ -203,6 +203,9 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     password_reset_tokens: new Map(),
     lgpd_consents: [],
     payment_webhook_events: new Map(),
+    stock_movements: [],
+    whatsapp_sellers: new Map(),
+    whatsapp_messages: [],
   };
 
   let orderSequence = 1000;
@@ -789,6 +792,21 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     };
 
     tables.products.set(key, updated);
+    if (data.stock_qty !== undefined && roundQty(existing.stock_qty) !== roundQty(updated.stock_qty)) {
+      appendStockMovement({
+        productId: key,
+        movementType: 'AJUSTE_INVENTARIO',
+        quantityDelta: roundQty(updated.stock_qty - existing.stock_qty),
+        balanceBefore: roundQty(existing.stock_qty),
+        balanceAfter: roundQty(updated.stock_qty),
+        unitCost: updated.cost_price,
+        source: actor.source || 'ADMIN',
+        orderId: null,
+        reason: 'Ajuste direto na edicao de produto',
+        actorLabel: actor.actorLabel || 'Administrador',
+        createdBy: actor.adminId || null,
+      });
+    }
     recordAudit({
       adminUserId: actor.adminId || null,
       action: 'PRODUCT_UPDATED',
@@ -1181,7 +1199,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       customer_id: data.customer_id ?? null,
       order_id: data.order_id ?? null,
       notes: data.notes ?? null,
-      created_by: actor.adminId || defaultAdmin.id,
+      created_by: actor.adminId && tables.admin_users.has(actor.adminId) ? actor.adminId : null,
       created_at: now,
       updated_at: now,
     };
@@ -1403,8 +1421,23 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
 
     for (const [productId, totalQty] of requestedQtyByProduct.entries()) {
       const product = tables.products.get(productId);
-      product.stock_qty = roundQty(product.stock_qty - totalQty);
+      const before = roundQty(product.stock_qty);
+      const after = roundQty(before - totalQty);
+      product.stock_qty = after;
       product.updated_at = now;
+      appendStockMovement({
+        productId,
+        movementType: 'SAIDA_VENDA',
+        quantityDelta: roundQty(-totalQty),
+        balanceBefore: before,
+        balanceAfter: after,
+        unitCost: product.cost_price,
+        source: actor.source || 'ADMIN',
+        orderId,
+        reason: `Venda ${orderNumber}`,
+        actorLabel: actor.actorLabel || (actor.source === 'LOJA_ONLINE' ? 'Loja Online' : 'Administrador'),
+        createdBy: actor.adminId || null,
+      });
     }
 
     const orderRecord = {
@@ -1702,7 +1735,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
         notes: `[LOJA ONLINE] ${deliveryLabel}${data.notes ? ` | Obs: ${data.notes}` : ''}`,
         items,
       },
-      { ipAddress: meta.ipAddress }
+      { ipAddress: meta.ipAddress, source: 'LOJA_ONLINE', actorLabel: session?.name || 'Loja Online' }
     );
 
     tables.store_orders.set(order.id, {
@@ -1815,8 +1848,23 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       if (oi.order_id !== order.id) continue;
       const product = tables.products.get(oi.product_id);
       if (product) {
-        product.stock_qty = roundQty(product.stock_qty + oi.quantity);
+        const before = roundQty(product.stock_qty);
+        const after = roundQty(before + oi.quantity);
+        product.stock_qty = after;
         product.updated_at = now;
+        appendStockMovement({
+          productId: product.id,
+          movementType: 'ESTORNO_CANCELAMENTO',
+          quantityDelta: roundQty(oi.quantity),
+          balanceBefore: before,
+          balanceAfter: after,
+          unitCost: product.cost_price,
+          source: actor.source || 'ADMIN',
+          orderId: order.id,
+          reason: reason ? `Estorno ${order.order_number}: ${reason}` : `Estorno cancelamento ${order.order_number}`,
+          actorLabel: actor.actorLabel || 'Sistema',
+          createdBy: actor.adminId || null,
+        });
       }
     }
 
@@ -2907,6 +2955,388 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     });
   }
 
+  /* --- Estoque Dinamico (Movimentacoes, Reservas e Kardex) --- */
+
+  function appendStockMovement({
+    productId,
+    movementType,
+    quantityDelta,
+    balanceBefore,
+    balanceAfter,
+    unitCost = null,
+    source = 'ADMIN',
+    orderId = null,
+    reason = null,
+    actorLabel = null,
+    createdBy = null,
+  }) {
+    const entry = {
+      id: randomUUID(),
+      product_id: productId,
+      movement_type: movementType,
+      quantity_delta: roundQty(quantityDelta),
+      balance_before: roundQty(balanceBefore),
+      balance_after: roundQty(balanceAfter),
+      unit_cost: unitCost !== null && unitCost !== undefined ? roundMoney(unitCost) : null,
+      source: source || 'ADMIN',
+      order_id: orderId || null,
+      reason: reason || null,
+      actor_label: actorLabel || null,
+      created_by: createdBy || null,
+      created_at: new Date().toISOString(),
+    };
+    tables.stock_movements.push(entry);
+    return cloneRecord(entry);
+  }
+
+  function recordStockMovement(data, actor = {}) {
+    const product = tables.products.get(String(data.product_id || ''));
+    if (!product) {
+      throw new StoreError('Produto nao encontrado para movimentacao de estoque.', 404, 'PRODUCT_NOT_FOUND');
+    }
+    const before = roundQty(product.stock_qty);
+    let delta = 0;
+    let after = before;
+    const type = String(data.movement_type || '').toUpperCase();
+
+    if (type === 'AJUSTE_INVENTARIO' && data.new_balance !== undefined && data.new_balance !== null) {
+      after = roundQty(data.new_balance);
+      delta = roundQty(after - before);
+      if (delta === 0) {
+        throw new StoreError('O novo saldo informado ja e igual ao saldo atual.', 400, 'NO_STOCK_CHANGE');
+      }
+    } else if (type === 'SAIDA_VENDA' || type === 'SAIDA_PERDA') {
+      const qty = roundQty(data.quantity);
+      if (qty > before) {
+        throw new StoreError(
+          `Estoque insuficiente para '${product.name}' (disponivel: ${before}, solicitado: ${qty}).`,
+          409,
+          'INSUFFICIENT_STOCK'
+        );
+      }
+      delta = roundQty(-qty);
+      after = roundQty(before - qty);
+    } else {
+      const qty = roundQty(data.quantity);
+      delta = qty;
+      after = roundQty(before + qty);
+    }
+
+    const now = new Date().toISOString();
+    product.stock_qty = after;
+    product.updated_at = now;
+
+    const movement = appendStockMovement({
+      productId: product.id,
+      movementType: type,
+      quantityDelta: delta,
+      balanceBefore: before,
+      balanceAfter: after,
+      unitCost: data.unit_cost ?? product.cost_price,
+      source: data.source || actor.source || 'ADMIN',
+      orderId: data.order_id || null,
+      reason: data.reason || null,
+      actorLabel: data.actor_label || actor.actorLabel || 'Administrador',
+      createdBy: actor.adminId || null,
+    });
+
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'STOCK_MOVEMENT_RECORDED',
+      entityType: 'stock_movements',
+      entityId: movement.id,
+      metadata: {
+        product_id: product.id,
+        sku: product.sku,
+        movement_type: type,
+        quantity_delta: delta,
+        balance_after: after,
+        source: movement.source,
+      },
+      ipAddress: actor.ipAddress || null,
+    });
+
+    return {
+      movement: {
+        ...movement,
+        product_name: product.name,
+        product_sku: product.sku,
+        product_unit: product.unit,
+      },
+      product: enrichProduct(product),
+    };
+  }
+
+  function listStockMovements({ product_id, type, source, from, to, limit = 100 } = {}) {
+    const typeFilter = type ? String(type).toUpperCase() : null;
+    const sourceFilter = source ? String(source).toUpperCase() : null;
+    const list = [];
+    for (const m of tables.stock_movements) {
+      if (product_id && m.product_id !== String(product_id)) continue;
+      if (typeFilter && m.movement_type !== typeFilter) continue;
+      if (sourceFilter && m.source !== sourceFilter) continue;
+      const day = String(m.created_at || '').slice(0, 10);
+      if (from && day < from) continue;
+      if (to && day > to) continue;
+      const prod = tables.products.get(m.product_id);
+      list.push({
+        ...cloneRecord(m),
+        product_name: prod ? prod.name : 'Produto removido',
+        product_sku: prod ? prod.sku : '',
+        product_unit: prod ? prod.unit : 'UN',
+      });
+    }
+    list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return list.slice(0, Math.max(1, Math.min(Number(limit) || 100, 500)));
+  }
+
+  function getStockOverview({ search, status, category } = {}) {
+    const reservedByProduct = new Map();
+    for (const order of tables.orders.values()) {
+      if (order.status !== 'PENDENTE') continue;
+      for (const oi of tables.order_items.values()) {
+        if (oi.order_id !== order.id) continue;
+        reservedByProduct.set(oi.product_id, roundQty((reservedByProduct.get(oi.product_id) || 0) + oi.quantity));
+      }
+    }
+
+    const cutoffIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const entries30d = new Map();
+    const exits30d = new Map();
+    let movements30dCount = 0;
+    for (const m of tables.stock_movements) {
+      if (m.created_at < cutoffIso) continue;
+      movements30dCount += 1;
+      if (m.quantity_delta > 0) {
+        entries30d.set(m.product_id, roundQty((entries30d.get(m.product_id) || 0) + m.quantity_delta));
+      } else {
+        exits30d.set(m.product_id, roundQty((exits30d.get(m.product_id) || 0) + Math.abs(m.quantity_delta)));
+      }
+    }
+
+    const term = typeof search === 'string' && search.trim() ? search.trim().toLowerCase() : null;
+    const statusFilter = status ? String(status).toUpperCase() : null;
+    const catFilter = category ? String(category).toLowerCase() : null;
+
+    let totalUnits = 0;
+    let totalCostValue = 0;
+    let totalSaleValue = 0;
+    let lowStockCount = 0;
+    let outOfStockCount = 0;
+    const items = [];
+
+    for (const p of tables.products.values()) {
+      if (p.is_active === false) continue;
+      const stockQty = roundQty(p.stock_qty);
+      const reservedQty = roundQty(reservedByProduct.get(p.id) || 0);
+      const availableQty = stockQty;
+      const stockStatus = stockQty <= 0 ? 'ESGOTADO' : stockQty <= p.min_stock_qty ? 'ESTOQUE_BAIXO' : 'OK';
+
+      totalUnits = roundQty(totalUnits + stockQty);
+      totalCostValue = roundMoney(totalCostValue + stockQty * p.cost_price);
+      totalSaleValue = roundMoney(totalSaleValue + stockQty * p.sale_price);
+      if (stockStatus === 'ESGOTADO') outOfStockCount += 1;
+      else if (stockStatus === 'ESTOQUE_BAIXO') lowStockCount += 1;
+
+      if (statusFilter && stockStatus !== statusFilter) continue;
+      if (catFilter && String(p.category || '').toLowerCase() !== catFilter) continue;
+      if (term) {
+        const hay = `${p.name} ${p.sku} ${p.category || ''}`.toLowerCase();
+        if (!hay.includes(term)) continue;
+      }
+
+      items.push({
+        product_id: p.id,
+        sku: p.sku,
+        name: p.name,
+        category: p.category,
+        unit: p.unit,
+        cost_price: p.cost_price,
+        sale_price: p.sale_price,
+        stock_qty: stockQty,
+        min_stock_qty: roundQty(p.min_stock_qty),
+        reserved_qty: reservedQty,
+        available_qty: availableQty,
+        entries_30d: entries30d.get(p.id) || 0,
+        exits_30d: exits30d.get(p.id) || 0,
+        stock_status: stockStatus,
+        image_url: p.image_url || null,
+      });
+    }
+
+    const orderRank = { ESGOTADO: 0, ESTOQUE_BAIXO: 1, OK: 2 };
+    items.sort((a, b) => orderRank[a.stock_status] - orderRank[b.stock_status] || a.name.localeCompare(b.name));
+
+    return {
+      kpis: {
+        totalUnits,
+        totalCostValue,
+        totalSaleValue,
+        lowStockCount,
+        outOfStockCount,
+        movements30dCount,
+        activeProductsCount: items.length,
+      },
+      items,
+    };
+  }
+
+  /* --- WhatsApp: Vendedores Autorizados e Historico de Mensagens --- */
+
+  function phoneVariants(digits) {
+    const clean = String(digits || '').replace(/\D/g, '');
+    if (!clean) return [];
+    const set = new Set([clean]);
+    if (clean.startsWith('55') && clean.length === 13 && clean[4] === '9') {
+      set.add(clean.slice(0, 4) + clean.slice(5));
+    } else if (clean.startsWith('55') && clean.length === 12) {
+      set.add(clean.slice(0, 4) + '9' + clean.slice(4));
+    }
+    return [...set];
+  }
+
+  function listWhatsAppSellers() {
+    return [...tables.whatsapp_sellers.values()]
+      .map(cloneRecord)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  function getWhatsAppSellerById(id) {
+    const rec = tables.whatsapp_sellers.get(String(id));
+    return rec ? cloneRecord(rec) : null;
+  }
+
+  function findWhatsAppSellerByPhone(rawPhone) {
+    const variants = new Set(phoneVariants(rawPhone));
+    if (variants.size === 0) return null;
+    for (const s of tables.whatsapp_sellers.values()) {
+      for (const v of phoneVariants(s.phone)) {
+        if (variants.has(v)) return cloneRecord(s);
+      }
+    }
+    return null;
+  }
+
+  function createWhatsAppSeller(data, actor = {}) {
+    if (findWhatsAppSellerByPhone(data.phone)) {
+      throw new StoreError('Ja existe um vendedor cadastrado com este numero WhatsApp.', 409, 'DUPLICATE_SELLER_PHONE');
+    }
+    const now = new Date().toISOString();
+    const record = {
+      id: randomUUID(),
+      name: data.name,
+      phone: data.phone,
+      can_check_stock: data.can_check_stock !== false,
+      can_register_sale: data.can_register_sale !== false,
+      can_adjust_stock: Boolean(data.can_adjust_stock),
+      is_active: data.is_active !== false,
+      created_at: now,
+      updated_at: now,
+    };
+    tables.whatsapp_sellers.set(record.id, record);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'WHATSAPP_SELLER_CREATED',
+      entityType: 'whatsapp_sellers',
+      entityId: record.id,
+      metadata: { name: record.name, phone: record.phone },
+      ipAddress: actor.ipAddress || null,
+    });
+    return cloneRecord(record);
+  }
+
+  function updateWhatsAppSeller(id, data, actor = {}) {
+    const key = String(id);
+    const existing = tables.whatsapp_sellers.get(key);
+    if (!existing) {
+      throw new StoreError('Vendedor WhatsApp nao encontrado.', 404, 'SELLER_NOT_FOUND');
+    }
+    if (data.phone !== undefined) {
+      const dup = findWhatsAppSellerByPhone(data.phone);
+      if (dup && dup.id !== key) {
+        throw new StoreError('Outro vendedor ja utiliza este numero WhatsApp.', 409, 'DUPLICATE_SELLER_PHONE');
+      }
+    }
+    const updated = {
+      ...existing,
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(data.phone !== undefined ? { phone: data.phone } : {}),
+      ...(data.can_check_stock !== undefined ? { can_check_stock: Boolean(data.can_check_stock) } : {}),
+      ...(data.can_register_sale !== undefined ? { can_register_sale: Boolean(data.can_register_sale) } : {}),
+      ...(data.can_adjust_stock !== undefined ? { can_adjust_stock: Boolean(data.can_adjust_stock) } : {}),
+      ...(data.is_active !== undefined ? { is_active: Boolean(data.is_active) } : {}),
+      updated_at: new Date().toISOString(),
+    };
+    tables.whatsapp_sellers.set(key, updated);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'WHATSAPP_SELLER_UPDATED',
+      entityType: 'whatsapp_sellers',
+      entityId: key,
+      metadata: { name: updated.name, is_active: updated.is_active },
+      ipAddress: actor.ipAddress || null,
+    });
+    return cloneRecord(updated);
+  }
+
+  function deleteWhatsAppSeller(id, actor = {}) {
+    const key = String(id);
+    const existing = tables.whatsapp_sellers.get(key);
+    if (!existing) {
+      throw new StoreError('Vendedor WhatsApp nao encontrado.', 404, 'SELLER_NOT_FOUND');
+    }
+    tables.whatsapp_sellers.delete(key);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'WHATSAPP_SELLER_DELETED',
+      entityType: 'whatsapp_sellers',
+      entityId: key,
+      metadata: { name: existing.name, phone: existing.phone },
+      ipAddress: actor.ipAddress || null,
+    });
+    return { deleted: true, id: key };
+  }
+
+  function hasWhatsAppExternalMessage(externalMessageId) {
+    if (!externalMessageId) return false;
+    return tables.whatsapp_messages.some((m) => m.external_message_id === String(externalMessageId));
+  }
+
+  function recordWhatsAppMessage(entry) {
+    const record = {
+      id: randomUUID(),
+      external_message_id: entry.external_message_id || null,
+      seller_id: entry.seller_id || null,
+      sender_phone: String(entry.sender_phone || ''),
+      group_jid: entry.group_jid || null,
+      direction: entry.direction || 'INBOUND',
+      message_text: String(entry.message_text || ''),
+      parsed_intent: entry.parsed_intent || null,
+      order_id: entry.order_id || null,
+      reply_text: entry.reply_text || null,
+      status: entry.status || 'PROCESSADA',
+      created_at: new Date().toISOString(),
+    };
+    tables.whatsapp_messages.push(record);
+    return cloneRecord(record);
+  }
+
+  function listWhatsAppMessages({ limit = 80, seller_id } = {}) {
+    const list = [];
+    for (const m of tables.whatsapp_messages) {
+      if (seller_id && m.seller_id !== String(seller_id)) continue;
+      const seller = m.seller_id ? tables.whatsapp_sellers.get(m.seller_id) : null;
+      const order = m.order_id ? tables.orders.get(m.order_id) : null;
+      list.push({
+        ...cloneRecord(m),
+        seller_name: seller ? seller.name : null,
+        order_number: order ? order.order_number : null,
+      });
+    }
+    list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return list.slice(0, Math.max(1, Math.min(Number(limit) || 80, 300)));
+  }
+
   /* --- Snapshot para persistencia PostgreSQL (src/backend/db/pg-persistence.mjs) --- */
 
   const SNAPSHOT_KEYS = {
@@ -2999,6 +3429,18 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     enqueueNotification,
     markNotification,
     listNotifications,
+    recordStockMovement,
+    listStockMovements,
+    getStockOverview,
+    listWhatsAppSellers,
+    getWhatsAppSellerById,
+    findWhatsAppSellerByPhone,
+    createWhatsAppSeller,
+    updateWhatsAppSeller,
+    deleteWhatsAppSeller,
+    hasWhatsAppExternalMessage,
+    recordWhatsAppMessage,
+    listWhatsAppMessages,
     getAuditLogs: () => cloneRecord(tables.audit_logs),
   };
 }

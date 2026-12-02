@@ -11,7 +11,7 @@ export const BRAND = Object.freeze({
   quote: 'Que a luz desta vela aqueca seu coracao, ilumine seus caminhos e traga paz aos seus dias.',
   instagram: '@doce_luzvelas',
   whatsapp: '49 999844071',
-  logoPath: '/assets/catalogo/logo-doce-luz.jpg',
+  logoPath: '/assets/brand/logo-doce-luz.png',
   policies: [
     'Cada vela e produzida artesanalmente com carinho, selecionando aromas e detalhes que transformam momentos simples em memorias inesqueciveis.',
     'As velas podem ser personalizadas de acordo com a ocasiao: modelos e cores ficam abertos para se adequar ao seu objetivo.',
@@ -136,7 +136,7 @@ export function buildCatalogHtml(data, { baseUrl = '' } = {}) {
   .sheet { max-width: 190mm; margin: 0 auto; padding: 8mm 0; }
   .cover, .back { min-height: 260mm; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 6mm; page-break-after: always; break-after: page; }
   .back { page-break-after: auto; break-after: auto; page-break-before: always; break-before: page; }
-  .cover img { width: 70mm; height: 70mm; object-fit: cover; border-radius: 50%; box-shadow: 0 4px 18px rgba(120, 90, 50, 0.18); }
+  .cover img { width: 58mm; height: auto; object-fit: contain; filter: drop-shadow(0 4px 14px rgba(120, 90, 50, 0.16)); }
   h1 { font-size: 30pt; margin: 0; color: #7A5A2F; letter-spacing: 0.5px; }
   .tag { text-transform: uppercase; letter-spacing: 3px; font-size: 9pt; color: #9A7B4F; }
   .quote { font-style: italic; max-width: 130mm; font-size: 12pt; color: #5C4A38; }

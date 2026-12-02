@@ -601,6 +601,58 @@ export async function fetchCatalogExport({ catalogId = null, format = 'html' } =
   return response.text();
 }
 
+/* --- Estoque Dinamico e Central WhatsApp (Admin) --- */
+
+export async function getStockOverview(filters = {}) {
+  const qs = buildQueryString(filters);
+  return request(`/api/stock/overview${qs}`, { method: 'GET', auth: true });
+}
+
+export async function getStockMovements(filters = {}) {
+  const qs = buildQueryString(filters);
+  return request(`/api/stock/movements${qs}`, { method: 'GET', auth: true });
+}
+
+export async function createStockMovement(payload) {
+  return request('/api/stock/movements', { method: 'POST', body: payload, auth: true });
+}
+
+export async function getWhatsAppConfig() {
+  return request('/api/whatsapp/config', { method: 'GET', auth: true });
+}
+
+export async function getWhatsAppSellers() {
+  return request('/api/whatsapp/sellers', { method: 'GET', auth: true });
+}
+
+export async function createWhatsAppSeller(payload) {
+  return request('/api/whatsapp/sellers', { method: 'POST', body: payload, auth: true });
+}
+
+export async function updateWhatsAppSeller(id, payload) {
+  return request(`/api/whatsapp/sellers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: payload,
+    auth: true,
+  });
+}
+
+export async function deleteWhatsAppSeller(id) {
+  return request(`/api/whatsapp/sellers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    auth: true,
+  });
+}
+
+export async function getWhatsAppMessages(filters = {}) {
+  const qs = buildQueryString(filters);
+  return request(`/api/whatsapp/messages${qs}`, { method: 'GET', auth: true });
+}
+
+export async function simulateWhatsAppMessage(payload) {
+  return request('/api/whatsapp/simulate', { method: 'POST', body: payload, auth: true });
+}
+
 /* --- Notificacoes (Admin) --- */
 
 export async function getNotifications(filters = {}) {
@@ -662,5 +714,15 @@ export const api = {
   cancelAdminStoreOrder,
   uploadProductImage,
   fetchCatalogExport,
+  getStockOverview,
+  getStockMovements,
+  createStockMovement,
+  getWhatsAppConfig,
+  getWhatsAppSellers,
+  createWhatsAppSeller,
+  updateWhatsAppSeller,
+  deleteWhatsAppSeller,
+  getWhatsAppMessages,
+  simulateWhatsAppMessage,
   getNotifications,
 };

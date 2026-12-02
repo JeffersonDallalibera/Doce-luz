@@ -53,6 +53,10 @@ import {
   renderMyOrdersView,
   renderOrderDetailView,
 } from './store-views.mjs';
+import {
+  renderStockView,
+  renderWhatsAppView,
+} from './ops-views.mjs';
 
 export const SUPPORTED_VIEWS = [
   'painel',
@@ -61,6 +65,8 @@ export const SUPPORTED_VIEWS = [
   'clientes',
   'catalogos',
   'pedidos-online',
+  'estoque',
+  'whatsapp',
   'vitrine',
   'login',
   'conta',
@@ -77,6 +83,8 @@ const SECTION_TITLES = {
   clientes: 'Cadastro de Clientes',
   catalogos: 'Gestao de Catalogos',
   'pedidos-online': 'Pedidos Online',
+  estoque: 'Estoque Dinamico',
+  whatsapp: 'WhatsApp Vendas',
   vitrine: 'Vitrine Publica',
   login: 'Acesso Administrativo',
   conta: 'Minha Conta',
@@ -675,17 +683,20 @@ function paintVitrineContent() {
     <div style="--catalog-accent: ${escapeHtml(cat.theme_accent)};">
       ${state.vitrineCatalogs.length > 1 ? `<nav class="vitrine-catalog-pills" aria-label="Catalogos Publicados">${pillsHtml}</nav>` : ''}
 
-      <section class="vitrine-hero">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
-          <span class="badge badge-warning">[CATALOGO OFICIAL DOCE LUZ]</span>
-          ${
-            cat.valid_until
-              ? `<span style="font-size:0.82rem;font-weight:600;color:var(--text-secondary);">Valido ate ${escapeHtml(formatDateBR(cat.valid_until))}</span>`
-              : ''
-          }
+      <section class="vitrine-hero vitrine-hero-brand">
+        <img src="/assets/brand/logo-doce-luz.png" alt="Doce Luz Velas Aromaticas" class="vitrine-hero-logo">
+        <div class="vitrine-hero-copy">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
+            <span class="badge badge-warning">[CATALOGO OFICIAL DOCE LUZ]</span>
+            ${
+              cat.valid_until
+                ? `<span style="font-size:0.82rem;font-weight:600;color:var(--text-secondary);">Valido ate ${escapeHtml(formatDateBR(cat.valid_until))}</span>`
+                : ''
+            }
+          </div>
+          <h1 style="margin-top:0.5rem;">${escapeHtml(cat.title)}</h1>
+          <p style="margin:0;color:var(--text-secondary);">${escapeHtml(cat.description)}</p>
         </div>
-        <h1 style="margin-top:0.5rem;">${escapeHtml(cat.title)}</h1>
-        <p style="margin:0;color:var(--text-secondary);">${escapeHtml(cat.description)}</p>
       </section>
 
       <div class="card" style="margin-bottom:1rem;">
@@ -846,11 +857,8 @@ function renderLoginView() {
     <div class="auth-wrapper">
       <div class="auth-card">
         <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1rem;">
-          <div class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-            </svg>
+          <div class="brand-mark brand-mark-photo" aria-hidden="true">
+            <img src="/assets/brand/logo-doce-luz-icon-192.png" alt="Logo Doce Luz" class="brand-logo-img">
           </div>
           <div>
             <h1 style="margin:0;font-size:1.25rem;">Acesso Administrativo</h1>
@@ -2970,22 +2978,48 @@ function openCatalogModal(catalog = null) {
             const pid = String(p.id);
             const saved = existingItems.get(pid);
             const checked = Boolean(saved);
+            const imgUrl = p.image_url || '';
             return `
-              <div class="catalog-selector-item" data-cat-prod-row="${escapeHtml(pid)}">
-                <label class="checkbox-row" style="min-height:36px;">
-                  <input type="checkbox" data-cat-include="${escapeHtml(pid)}" ${checked ? 'checked' : ''}>
-                  <span>
-                    <strong>${escapeHtml(p.name)}</strong>
-                    <small style="display:block;color:var(--text-muted);">Padrao: ${escapeHtml(formatCurrency(p.sale_price))} / ${escapeHtml(p.unit || 'UN')}</small>
-                  </span>
-                </label>
-                <div>
-                  <input type="number" step="0.01" min="0" data-cat-price="${escapeHtml(pid)}" placeholder="Preco promo (opcional)" value="${escapeHtml(saved?.custom_price || '')}" aria-label="Preco promocional de ${escapeHtml(p.name)}">
+              <div class="catalog-selector-item-rich" data-cat-prod-row="${escapeHtml(pid)}">
+                <div class="catalog-row-top">
+                  <div class="catalog-row-thumb" data-cat-thumb="${escapeHtml(pid)}">
+                    ${imgUrl ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(p.name)}">` : PRODUCT_FALLBACK_SVG}
+                  </div>
+                  <label class="checkbox-row" style="min-height:36px;flex:1;">
+                    <input type="checkbox" data-cat-include="${escapeHtml(pid)}" ${checked ? 'checked' : ''}>
+                    <span>
+                      <strong>${escapeHtml(p.name)}</strong>
+                      <small style="display:block;color:var(--text-muted);">${escapeHtml(p.category || 'Artesanal')} | Padrao: ${escapeHtml(formatCurrency(p.sale_price))} / ${escapeHtml(p.unit || 'UN')}</small>
+                    </span>
+                  </label>
+                  <label class="checkbox-row" style="min-height:36px;">
+                    <input type="checkbox" data-cat-featured="${escapeHtml(pid)}" ${saved?.featured ? 'checked' : ''}>
+                    <span>Destaque</span>
+                  </label>
                 </div>
-                <label class="checkbox-row" style="min-height:36px;">
-                  <input type="checkbox" data-cat-featured="${escapeHtml(pid)}" ${saved?.featured ? 'checked' : ''}>
-                  <span>Destaque</span>
-                </label>
+
+                <div class="catalog-row-fields">
+                  <div>
+                    <label class="text-muted-sm" for="cat-price-${escapeHtml(pid)}">Preco no catalogo (R$)</label>
+                    <input type="number" id="cat-price-${escapeHtml(pid)}" step="0.01" min="0" data-cat-price="${escapeHtml(pid)}" placeholder="Padrao: ${escapeHtml(String(p.sale_price))}" value="${escapeHtml(saved?.custom_price || '')}" aria-label="Preco de ${escapeHtml(p.name)}">
+                  </div>
+                  <div>
+                    <label class="text-muted-sm" for="cat-img-url-${escapeHtml(pid)}">Imagem do produto</label>
+                    <div class="catalog-row-img-controls">
+                      <label class="btn btn-outline btn-sm" style="cursor:pointer;white-space:nowrap;">
+                        <span>${imgUrl ? 'Trocar Foto' : 'Adicionar Foto'}</span>
+                        <input type="file" accept="image/jpeg,image/png,image/webp" data-cat-row-file="${escapeHtml(pid)}" class="hidden">
+                      </label>
+                      <input type="text" id="cat-img-url-${escapeHtml(pid)}" maxlength="500" data-cat-img-url="${escapeHtml(pid)}" value="${escapeHtml(imgUrl)}" placeholder="URL ou envie foto">
+                      <button type="button" class="btn btn-ghost btn-sm" data-cat-img-clear="${escapeHtml(pid)}" title="Remover imagem">Limpar</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label class="text-muted-sm" for="cat-desc-${escapeHtml(pid)}">Descricao do produto (exibida na vitrine e no PDF)</label>
+                  <textarea id="cat-desc-${escapeHtml(pid)}" rows="2" maxlength="1000" data-cat-prod-desc="${escapeHtml(pid)}" placeholder="Descreva aroma, tamanho, observacao de quantidade...">${escapeHtml(p.description || '')}</textarea>
+                </div>
               </div>
             `;
           })
@@ -3036,7 +3070,7 @@ function openCatalogModal(catalog = null) {
       </label>
 
       <div>
-        <span class="field-label">Produtos deste Catalogo (selecione itens, preco promocional opcional e destaque)</span>
+        <span class="field-label">Produtos deste Catalogo (selecione itens, imagem, preco, descricao e destaque)</span>
         <div class="catalog-selector-list">
           ${selectorRowsHtml}
         </div>
@@ -3067,6 +3101,53 @@ function openCatalogModal(catalog = null) {
       }
     });
 
+    function syncRowThumb(pid, url) {
+      const thumb = qs(`[data-cat-thumb="${CSS.escape(pid)}"]`, container);
+      if (!thumb) return;
+      thumb.innerHTML = url
+        ? `<img src="${escapeHtml(url)}" alt="Preview">`
+        : PRODUCT_FALLBACK_SVG;
+    }
+
+    qsa('[data-cat-row-file]', container).forEach((fileInp) => {
+      fileInp.addEventListener('change', async () => {
+        const pid = fileInp.getAttribute('data-cat-row-file');
+        const file = fileInp.files?.[0];
+        if (!file || !pid) return;
+        try {
+          showToast('Enviando imagem do produto...', 'info');
+          const res = await api.uploadProductImage(file);
+          const urlInp = qs(`[data-cat-img-url="${CSS.escape(pid)}"]`, container);
+          if (urlInp) urlInp.value = res.image_url;
+          syncRowThumb(pid, res.image_url);
+          const includeEl = qs(`[data-cat-include="${CSS.escape(pid)}"]`, container);
+          if (includeEl && !includeEl.checked) includeEl.checked = true;
+          showToast('Imagem carregada! Clique em Salvar Catalogo para confirmar.', 'success');
+        } catch (err) {
+          showToast(`Falha no upload: ${err.message}`, 'error');
+        }
+      });
+    });
+
+    qsa('[data-cat-img-url]', container).forEach((urlInp) => {
+      urlInp.addEventListener('input', () => {
+        const pid = urlInp.getAttribute('data-cat-img-url');
+        if (pid) syncRowThumb(pid, urlInp.value.trim());
+      });
+    });
+
+    qsa('[data-cat-img-clear]', container).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pid = btn.getAttribute('data-cat-img-clear');
+        if (!pid) return;
+        const urlInp = qs(`[data-cat-img-url="${CSS.escape(pid)}"]`, container);
+        const fileInp = qs(`[data-cat-row-file="${CSS.escape(pid)}"]`, container);
+        if (urlInp) urlInp.value = '';
+        if (fileInp) fileInp.value = '';
+        syncRowThumb(pid, '');
+      });
+    });
+
     qs('#modal-catalog-form', container)?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const saveBtn = qs('#btn-save-cat', container);
@@ -3075,9 +3156,26 @@ function openCatalogModal(catalog = null) {
       saveBtn.disabled = true;
 
       const selectedItems = [];
+      const productUpdates = [];
+
       qsa('[data-cat-prod-row]', container).forEach((row) => {
         const pid = row.getAttribute('data-cat-prod-row');
         const includeEl = qs(`[data-cat-include="${CSS.escape(pid)}"]`, row);
+        const newImgUrl = qs(`[data-cat-img-url="${CSS.escape(pid)}"]`, row)?.value.trim() || null;
+        const newDesc = qs(`[data-cat-prod-desc="${CSS.escape(pid)}"]`, row)?.value.trim() || null;
+        const orig = state.products.find((p) => String(p.id) === String(pid));
+
+        if (orig) {
+          const origImg = orig.image_url || null;
+          const origDesc = orig.description || null;
+          const patch = {};
+          if (newImgUrl !== origImg) patch.image_url = newImgUrl;
+          if (newDesc !== origDesc) patch.description = newDesc;
+          if (Object.keys(patch).length > 0) {
+            productUpdates.push({ pid, patch });
+          }
+        }
+
         if (includeEl?.checked) {
           const priceRaw = qs(`[data-cat-price="${CSS.escape(pid)}"]`, row)?.value.trim() || '';
           const feat = Boolean(qs(`[data-cat-featured="${CSS.escape(pid)}"]`, row)?.checked);
@@ -3101,9 +3199,18 @@ function openCatalogModal(catalog = null) {
       };
 
       try {
+        for (const upd of productUpdates) {
+          const res = await api.updateProduct(upd.pid, upd.patch);
+          const updatedProd = res?.product;
+          if (updatedProd) {
+            const idx = state.products.findIndex((p) => String(p.id) === String(upd.pid));
+            if (idx >= 0) state.products[idx] = updatedProd;
+          }
+        }
+
         if (isEdit) {
           await api.updateCatalog(catalog.id, payload);
-          showToast('Catalogo atualizado com sucesso!', 'success');
+          showToast('Catalogo e produtos atualizados com sucesso!', 'success');
         } else {
           await api.createCatalog(payload);
           showToast('Catalogo criado com sucesso!', 'success');
@@ -3179,6 +3286,12 @@ async function handleRouteChange() {
       break;
     case 'pedidos-online':
       await renderAdminStoreOrdersView(getStoreViewCtx());
+      break;
+    case 'estoque':
+      await renderStockView(getStoreViewCtx());
+      break;
+    case 'whatsapp':
+      await renderWhatsAppView(getStoreViewCtx());
       break;
     default:
       await renderVitrineView('');

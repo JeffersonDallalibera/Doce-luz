@@ -23,7 +23,51 @@ import {
   validateStorePaymentInput,
   validateImageUploadPayload,
   IMAGE_UPLOAD_MAX_BYTES,
+  normalizeWhatsAppPhone,
+  validateStockMovementInput,
+  validateWhatsAppSellerInput,
 } from '../src/backend/security/validation.mjs';
+import { verifyMetaWhatsAppSignature, verifyWhatsAppWebhookToken } from '../src/backend/whatsapp/provider.mjs';
+import { getClientIp, parseTrustProxyHops } from '../src/backend/security/middleware.mjs';
+
+describe('[SECURITY] Borda: IP do cliente e token do webhook WhatsApp', () => {
+  const fakeReq = (xff, remote = '10.10.10.10') => ({
+    headers: xff === undefined ? {} : { 'x-forwarded-for': xff },
+    socket: { remoteAddress: remote },
+  });
+
+  test('[OK] sem proxy confiavel, X-Forwarded-For e ignorado', () => {
+    assert.equal(getClientIp(fakeReq('1.2.3.4'), 0), '10.10.10.10');
+    assert.equal(getClientIp(fakeReq('1.2.3.4')), '10.10.10.10');
+  });
+
+  test('[OK] com 1 proxy confiavel, valor forjado a esquerda e ignorado', () => {
+    assert.equal(getClientIp(fakeReq('6.6.6.6, 203.0.113.9'), 1), '203.0.113.9');
+    assert.equal(getClientIp(fakeReq('203.0.113.9'), 1), '203.0.113.9');
+    assert.equal(getClientIp(fakeReq(undefined), 1), '10.10.10.10');
+    assert.equal(getClientIp(fakeReq('lixo<script>, 203.0.113.9'), 2), '203.0.113.9');
+    assert.equal(getClientIp(fakeReq(undefined, '::ffff:192.168.0.5'), 0), '192.168.0.5');
+  });
+
+  test('[OK] TRUST_PROXY_HOPS invalido vira 0 e e limitado', () => {
+    assert.equal(parseTrustProxyHops(undefined), 0);
+    assert.equal(parseTrustProxyHops('abc'), 0);
+    assert.equal(parseTrustProxyHops('-1'), 0);
+    assert.equal(parseTrustProxyHops('1.5'), 0);
+    assert.equal(parseTrustProxyHops('2'), 2);
+    assert.equal(parseTrustProxyHops('999'), 10);
+  });
+
+  test('[OK] token do webhook e comparado em tempo constante e falha fechado', () => {
+    const tok = 'a'.repeat(32);
+    assert.equal(verifyWhatsAppWebhookToken(tok, tok), true);
+    assert.equal(verifyWhatsAppWebhookToken(`${tok}b`, tok), false);
+    assert.equal(verifyWhatsAppWebhookToken('', tok), false);
+    assert.equal(verifyWhatsAppWebhookToken(undefined, tok), false);
+    assert.equal(verifyWhatsAppWebhookToken('', ''), false);
+    assert.equal(verifyWhatsAppWebhookToken('curto', 'curto'), false);
+  });
+});
 
 import {
   applySecurityHeaders,
@@ -770,5 +814,23 @@ describe('[SECURITY] Recuperacao de senha, LGPD, status de pedido e webhook', ()
     const oversized = Buffer.alloc(IMAGE_UPLOAD_MAX_BYTES + 16);
     pngHeader.copy(oversized, 0);
     assert.equal(validateImageUploadPayload({ mimeType: 'image/png', buffer: oversized }).ok, false);
+  });
+
+  test('[OK] validacao de estoque dinamico, telefone WhatsApp e assinatura HMAC Meta', () => {
+    assert.equal(normalizeWhatsAppPhone('(49) 99984-4071'), '5549999844071');
+    assert.equal(normalizeWhatsAppPhone('5549999844071@s.whatsapp.net'), '5549999844071');
+
+    assert.equal(validateStockMovementInput({ product_id: 'p1', movement_type: 'ENTRADA_PRODUCAO', quantity: 10 }).ok, true);
+    assert.equal(validateStockMovementInput({ product_id: 'p1', movement_type: 'AJUSTE_INVENTARIO', new_balance: 0 }).ok, true);
+    assert.equal(validateStockMovementInput({ product_id: 'p1', movement_type: 'INVALIDO', quantity: 5 }).ok, false);
+
+    assert.equal(validateWhatsAppSellerInput({ name: 'Vendedor Ana', phone: '49 99984-4071' }).ok, true);
+    assert.equal(validateWhatsAppSellerInput({ name: 'A', phone: '123' }).ok, false);
+
+    const secret = 'segredo-meta-wa';
+    const raw = JSON.stringify({ object: 'whatsapp_business_account' });
+    const sig = 'sha256=' + createHmac('sha256', secret).update(raw).digest('hex');
+    assert.equal(verifyMetaWhatsAppSignature({ rawBody: raw, signatureHeader: sig, appSecret: secret }), true);
+    assert.equal(verifyMetaWhatsAppSignature({ rawBody: raw, signatureHeader: 'sha256=' + '0'.repeat(64), appSecret: secret }), false);
   });
 });

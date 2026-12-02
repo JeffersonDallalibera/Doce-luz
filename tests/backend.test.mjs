@@ -590,3 +590,208 @@ describe('[BACKEND] Upload de Imagens e Exportacao do Catalogo (Somente Admin)',
     assert.ok(htmlExp.text.includes('@doce_luzvelas'));
   });
 });
+
+
+describe('[BACKEND] Estoque Dinamico e Integracao WhatsApp (Evolution Grupos + Simulador)', () => {
+  let ctx;
+  let adminToken;
+  const sentReplies = [];
+  const GROUP_JID = '120363433889008112@g.us';
+  const WA_TOKEN = 'teste-webhook-token-evolution-0123456789';
+  const WA_HEADERS = { 'x-webhook-token': WA_TOKEN };
+
+  before(async () => {
+    ctx = await startServer({
+      whatsapp: {
+        mode: 'evolution',
+        webhookToken: WA_TOKEN,
+        allowedGroupJid: GROUP_JID,
+        provider: {
+          mode: 'evolution',
+          async sendText(msg) {
+            sentReplies.push(msg);
+            return { sent: true };
+          },
+        },
+      },
+    });
+    const login = await ctx.call('POST', '/api/auth/login', {
+      body: { email: ADMIN.email, password: ADMIN.password },
+    });
+    adminToken = login.json.token;
+  });
+
+  after(() => ctx.close());
+
+  it('[OK] movimentacao de estoque dinamico registra Kardex, bloqueia saldo negativo e reflete no overview', async () => {
+    const overviewBefore = await ctx.call('GET', '/api/stock/overview', { token: adminToken });
+    assert.equal(overviewBefore.status, 200);
+    const ursinho = overviewBefore.json.items.find((i) => i.name === 'Ursinhos');
+    assert.ok(ursinho);
+
+    const entry = await ctx.call('POST', '/api/stock/movements', {
+      token: adminToken,
+      body: {
+        product_id: ursinho.product_id,
+        movement_type: 'ENTRADA_PRODUCAO',
+        quantity: 15,
+        reason: 'Lote semanal',
+      },
+    });
+    assert.equal(entry.status, 201);
+    assert.equal(entry.json.product.stock_qty, ursinho.stock_qty + 15);
+    assert.equal(entry.json.movement.quantity_delta, 15);
+
+    const tooMuchLoss = await ctx.call('POST', '/api/stock/movements', {
+      token: adminToken,
+      body: { product_id: ursinho.product_id, movement_type: 'SAIDA_PERDA', quantity: 99999 },
+    });
+    assert.equal(tooMuchLoss.status, 409);
+
+    const movs = await ctx.call('GET', `/api/stock/movements?product_id=${ursinho.product_id}`, { token: adminToken });
+    assert.equal(movs.status, 200);
+    assert.ok(movs.json.movements.some((m) => m.movement_type === 'ENTRADA_PRODUCAO' && m.quantity_delta === 15));
+  });
+
+  it('[OK] WhatsApp em grupo ignora conversa comum, consulta estoque, cadastra venda e respeita idempotencia', async () => {
+    const seller = await ctx.call('POST', '/api/whatsapp/sellers', {
+      token: adminToken,
+      body: { name: 'Vendedor Teste', phone: '49 99984-4071', can_check_stock: true, can_register_sale: true },
+    });
+    assert.equal(seller.status, 201);
+
+    // 1. Conversa solta no grupo e ignorada silenciosamente
+    const chatter = await ctx.call('POST', '/api/webhooks/whatsapp', { headers: WA_HEADERS,
+      body: {
+        event: 'messages.upsert',
+        data: {
+          key: { id: 'msg-chat-1', remoteJid: GROUP_JID, participant: '5549999844071@s.whatsapp.net', fromMe: false },
+          message: { conversation: 'Bom dia pessoal, tudo bem?' },
+        },
+      },
+    });
+    assert.equal(chatter.status, 200);
+    assert.equal(chatter.json.processed[0].status, 'IGNORADA');
+
+    // 2. Consulta de estoque no grupo
+    const check = await ctx.call('POST', '/api/webhooks/whatsapp', { headers: WA_HEADERS,
+      body: {
+        event: 'messages.upsert',
+        data: {
+          key: { id: 'msg-stock-1', remoteJid: GROUP_JID, participant: '5549999844071@s.whatsapp.net', fromMe: false },
+          message: { conversation: 'tem 10 ursinhos?' },
+        },
+      },
+    });
+    assert.equal(check.status, 200);
+    assert.equal(check.json.processed[0].intent, 'CONSULTA_ESTOQUE');
+    assert.equal(sentReplies.at(-1).to, GROUP_JID);
+    assert.match(sentReplies.at(-1).text, /Ursinhos/);
+
+    // 3. Cadastro de venda via mensagem no grupo baixa estoque e concilia financeiro
+    const beforeStock = (await ctx.call('GET', '/api/stock/overview', { token: adminToken })).json.items.find(
+      (i) => i.name === 'Ursinhos'
+    ).stock_qty;
+
+    const salePayload = {
+      event: 'messages.upsert',
+      data: {
+        key: { id: 'msg-sale-1', remoteJid: GROUP_JID, participant: '5549999844071@s.whatsapp.net', fromMe: false },
+        message: { conversation: 'venda 3 ursinhos pix cliente Maria' },
+      },
+    };
+    const sale = await ctx.call('POST', '/api/webhooks/whatsapp', { headers: WA_HEADERS, body: salePayload });
+    assert.equal(sale.status, 200);
+    assert.equal(sale.json.processed[0].status, 'PROCESSADA');
+    assert.equal(sale.json.processed[0].intent, 'CADASTRO_VENDA');
+    assert.match(sentReplies.at(-1).text, /Venda registrada/);
+
+    const afterStock = (await ctx.call('GET', '/api/stock/overview', { token: adminToken })).json.items.find(
+      (i) => i.name === 'Ursinhos'
+    ).stock_qty;
+    assert.equal(afterStock, beforeStock - 3);
+
+    // 4. Retry do mesmo externalMessageId nao duplica a venda nem baixa estoque de novo
+    const replay = await ctx.call('POST', '/api/webhooks/whatsapp', { headers: WA_HEADERS, body: salePayload });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.json.processed[0].duplicate, true);
+    const afterReplayStock = (await ctx.call('GET', '/api/stock/overview', { token: adminToken })).json.items.find(
+      (i) => i.name === 'Ursinhos'
+    ).stock_qty;
+    assert.equal(afterReplayStock, beforeStock - 3);
+  });
+
+  it('[OK] webhook Evolution recusa requisicao sem token, com token errado e aceita token via query string', async () => {
+    const payload = {
+      event: 'messages.upsert',
+      data: {
+        key: { id: 'msg-forjada-1', remoteJid: GROUP_JID, participant: '5549999844071@s.whatsapp.net', fromMe: false },
+        message: { conversation: 'venda 50 ursinhos' },
+      },
+    };
+    const semToken = await ctx.call('POST', '/api/webhooks/whatsapp', { body: payload });
+    assert.equal(semToken.status, 401);
+    const tokenErrado = await ctx.call('POST', '/api/webhooks/whatsapp', {
+      headers: { 'x-webhook-token': `${WA_TOKEN}x` },
+      body: payload,
+    });
+    assert.equal(tokenErrado.status, 401);
+    const viaQuery = await ctx.call('POST', `/api/webhooks/whatsapp?token=${WA_TOKEN}`, {
+      body: { event: 'messages.upsert', data: { key: { id: 'msg-q-1', remoteJid: GROUP_JID, fromMe: true }, message: {} } },
+    });
+    assert.equal(viaQuery.status, 200);
+  });
+});
+
+describe('[BACKEND] Webhook WhatsApp fail-closed por modo', () => {
+  const payload = { event: 'messages.upsert', data: { key: { id: 'x', remoteJid: 'a@g.us', fromMe: true }, message: {} } };
+
+  it('[OK] modo evolution sem WHATSAPP_WEBHOOK_TOKEN configurado recusa tudo', async () => {
+    const ctx = await startServer({ whatsapp: { mode: 'evolution', webhookToken: '', provider: { mode: 'evolution', async sendText() { return { sent: true }; } } } });
+    try {
+      const res = await ctx.call('POST', '/api/webhooks/whatsapp', { headers: { 'x-webhook-token': '' }, body: payload });
+      assert.equal(res.status, 401);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it('[OK] modo simulated em producao desabilita o webhook (403)', async () => {
+    const ctx = await startServer({ nodeEnv: 'production', whatsapp: { mode: 'simulated', webhookToken: '' } });
+    try {
+      const res = await ctx.call('POST', '/api/webhooks/whatsapp', { body: payload });
+      assert.equal(res.status, 403);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it('[OK] modo meta sem assinatura valida e recusado (401)', async () => {
+    const ctx = await startServer({ whatsapp: { mode: 'meta', appSecret: 'segredo-meta-teste', provider: { mode: 'meta', async sendText() { return { sent: true }; } } } });
+    try {
+      const res = await ctx.call('POST', '/api/webhooks/whatsapp', { body: payload });
+      assert.equal(res.status, 401);
+    } finally {
+      await ctx.close();
+    }
+  });
+});
+
+describe('[BACKEND] Rate limit nao pode ser contornado forjando X-Forwarded-For', () => {
+  it('[OK] sem proxy confiavel, trocar X-Forwarded-For nao reinicia o limite de login', async () => {
+    const ctx = await startServer({ loginRateLimit: { windowMs: 60_000, maxRequests: 2 } });
+    try {
+      const statuses = [];
+      for (let i = 0; i < 4; i += 1) {
+        const res = await ctx.call('POST', '/api/auth/login', {
+          headers: { 'x-forwarded-for': `10.0.0.${i}` },
+          body: { email: ADMIN.email, password: 'senha-errada-123' },
+        });
+        statuses.push(res.status);
+      }
+      assert.equal(statuses.at(-1), 429);
+    } finally {
+      await ctx.close();
+    }
+  });
+});

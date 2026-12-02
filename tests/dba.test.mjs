@@ -19,7 +19,8 @@ const EXPECTED_MIGRATIONS = [
   '005_create_orders_and_financial_entries.sql',
   '006_create_indexes_and_views.sql',
   '007_create_store_accounts_payments_notifications.sql',
-  '008_create_store_lifecycle_lgpd_webhooks.sql'
+  '008_create_store_lifecycle_lgpd_webhooks.sql',
+  '009_create_dynamic_stock_and_whatsapp.sql'
 ];
 
 const EXPECTED_TABLES = [
@@ -39,7 +40,10 @@ const EXPECTED_TABLES = [
   'order_status_history',
   'password_reset_tokens',
   'lgpd_consents',
-  'payment_webhook_events'
+  'payment_webhook_events',
+  'stock_movements',
+  'whatsapp_sellers',
+  'whatsapp_messages'
 ];
 
 const EXPECTED_VIEWS = [
@@ -342,6 +346,20 @@ describe('[DBA] Suite de Validacao Estrutural das Migrations PostgreSQL 15+', ()
     assert.match(sql008, /UNIQUE\(provider,\s*external_event_id\)/i);
     for (const token of ['RECEBIDO', 'EM_PREPARO', 'ENTREGUE', 'TERMOS_E_PRIVACIDADE', 'EXCLUSAO_DE_DADOS']) {
       assert.ok(sql008.includes(`'${token}'`), `[ERRO] Dominio ausente na 008: ${token}`);
+    }
+  });
+
+  it('[OK] deve modelar estoque dinamico (stock_movements, vw_stock_dynamic_status) e WhatsApp vendedores', () => {
+    const sql009 = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, '009_create_dynamic_stock_and_whatsapp.sql'),
+      'utf8'
+    );
+    assert.match(sql009, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+stock_movements\b/i);
+    assert.match(sql009, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+whatsapp_sellers\b/i);
+    assert.match(sql009, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+whatsapp_messages\b/i);
+    assert.match(sql009, /CREATE\s+OR\s+REPLACE\s+VIEW\s+vw_stock_dynamic_status\s+AS/i);
+    for (const token of ['ENTRADA_PRODUCAO', 'SAIDA_VENDA', 'WHATSAPP', 'ESTORNO_CANCELAMENTO']) {
+      assert.ok(sql009.includes(`'${token}'`), `[ERRO] Dominio 009 ausente: ${token}`);
     }
   });
 

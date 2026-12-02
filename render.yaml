@@ -39,3 +39,9 @@ services:
         value: pedidos@doceluzvelas.com.br
       - key: PAYMENT_MODE
         value: simulated
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: WHATSAPP_MODE
+        value: simulated
+      - key: WHATSAPP_WEBHOOK_TOKEN
+        generateValue: true

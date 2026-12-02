@@ -1346,3 +1346,172 @@ export function validateImageUploadPayload({ mimeType, buffer } = {}) {
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: { mimeType: detected, ext: IMAGE_MIME_TO_EXT[detected] }, errors: [] };
 }
+
+/* --- Estoque Dinamico e Integracao WhatsApp --- */
+
+export const STOCK_MOVEMENT_TYPES = new Set([
+  'ENTRADA_PRODUCAO',
+  'ENTRADA_COMPRA',
+  'SAIDA_VENDA',
+  'SAIDA_PERDA',
+  'AJUSTE_INVENTARIO',
+  'ESTORNO_CANCELAMENTO',
+]);
+
+export const STOCK_MOVEMENT_SOURCES = new Set(['ADMIN', 'LOJA_ONLINE', 'WHATSAPP', 'SISTEMA']);
+
+/**
+ * Normaliza numero de telefone WhatsApp para digitos E.164 (ex.: 49 99984-4071 -> 5549999844071).
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function normalizeWhatsAppPhone(raw) {
+  let digits = String(raw ?? '')
+    .replace(/@.*$/, '')
+    .replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10 || digits.length === 11) {
+    digits = `55${digits}`;
+  }
+  return digits;
+}
+
+/**
+ * Valida movimentacao manual de estoque dinamico.
+ * Para ENTRADA_* / SAIDA_* exige quantity > 0.
+ * Para AJUSTE_INVENTARIO aceita new_balance >= 0 (ou quantity_delta != 0).
+ * @param {unknown} body
+ */
+export function validateStockMovementInput(body) {
+  if (!isPlainObject(body)) {
+    return { ok: false, errors: ['Payload JSON invalido: esperado um objeto.'] };
+  }
+  const errors = [];
+  const data = {};
+
+  const productId = typeof body.product_id === 'string' ? sanitizeText(body.product_id, 64) : '';
+  if (!productId) {
+    errors.push("O campo 'product_id' e obrigatorio.");
+  } else {
+    data.product_id = productId;
+  }
+
+  const movementType =
+    typeof body.movement_type === 'string' ? sanitizeText(body.movement_type, 32).toUpperCase() : '';
+  if (!STOCK_MOVEMENT_TYPES.has(movementType)) {
+    errors.push("O campo 'movement_type' e invalido.");
+  } else {
+    data.movement_type = movementType;
+  }
+
+  if (movementType === 'AJUSTE_INVENTARIO' && body.new_balance !== undefined && body.new_balance !== null && body.new_balance !== '') {
+    const newBal = normalizeQuantity(body.new_balance);
+    if (newBal === null || newBal < 0) {
+      errors.push("O campo 'new_balance' deve ser um numero maior ou igual a zero.");
+    } else {
+      data.new_balance = newBal;
+    }
+  } else {
+    const qty = normalizeQuantity(body.quantity);
+    if (qty === null || qty <= 0) {
+      errors.push("O campo 'quantity' deve ser um numero maior que zero.");
+    } else {
+      data.quantity = qty;
+    }
+  }
+
+  if (body.unit_cost !== undefined && body.unit_cost !== null && body.unit_cost !== '') {
+    const cost = normalizeMoney(body.unit_cost);
+    if (cost === null || cost < 0) {
+      errors.push("O campo 'unit_cost' deve ser maior ou igual a zero.");
+    } else {
+      data.unit_cost = cost;
+    }
+  } else {
+    data.unit_cost = null;
+  }
+
+  data.reason =
+    body.reason !== undefined
+      ? validateOptionalText(body.reason, 'reason', 255, errors)
+      : null;
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data, errors: [] };
+}
+
+/**
+ * Valida cadastro ou atualizacao de vendedor autorizado no WhatsApp.
+ * @param {unknown} body
+ * @param {{ partial?: boolean }} [options]
+ */
+export function validateWhatsAppSellerInput(body, { partial = false } = {}) {
+  if (!isPlainObject(body)) {
+    return { ok: false, errors: ['Payload JSON invalido: esperado um objeto.'] };
+  }
+  const errors = [];
+  const data = {};
+
+  if (!partial || body.name !== undefined) {
+    if (typeof body.name !== 'string' || hasDangerousPayload(body.name)) {
+      errors.push("O campo 'name' deve ser texto valido.");
+    } else {
+      const name = sanitizeText(body.name, 120);
+      if (name.length < 2) {
+        errors.push("O campo 'name' deve ter pelo menos 2 caracteres.");
+      } else {
+        data.name = name;
+      }
+    }
+  }
+
+  if (!partial || body.phone !== undefined) {
+    const phone = normalizeWhatsAppPhone(body.phone);
+    if (phone.length < 10 || phone.length > 15) {
+      errors.push("O campo 'phone' deve conter um numero WhatsApp valido (com DDD).");
+    } else {
+      data.phone = phone;
+    }
+  }
+
+  for (const field of ['can_check_stock', 'can_register_sale', 'can_adjust_stock', 'is_active']) {
+    if (body[field] !== undefined) {
+      if (typeof body[field] !== 'boolean') {
+        errors.push(`O campo '${field}' deve ser booleano.`);
+      } else {
+        data[field] = body[field];
+      }
+    } else if (!partial) {
+      data[field] = field === 'can_adjust_stock' ? false : true;
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data, errors: [] };
+}
+
+/**
+ * Valida payload do simulador de mensagem WhatsApp (Admin).
+ * @param {unknown} body
+ */
+export function validateWhatsAppSimulateInput(body) {
+  if (!isPlainObject(body)) {
+    return { ok: false, errors: ['Payload JSON invalido: esperado um objeto.'] };
+  }
+  const errors = [];
+  const phone = normalizeWhatsAppPhone(body.phone);
+  if (phone.length < 10 || phone.length > 15) {
+    errors.push("Informe um telefone valido para simular o vendedor.");
+  }
+  const message = typeof body.message === 'string' ? sanitizeMultilineText(body.message, 1000) : '';
+  if (!message) {
+    errors.push("O campo 'message' e obrigatorio.");
+  }
+  const group_jid =
+    typeof body.group_jid === 'string' && body.group_jid.trim()
+      ? sanitizeText(body.group_jid, 120)
+      : null;
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data: { phone, message, group_jid }, errors: [] };
+}

@@ -1,7 +1,9 @@
 node_modules/
 .env
 .env.*
+docker/evolution/.env
 !.env.example
+!docker/evolution/.env.example
 *.log
 coverage/
 dist/

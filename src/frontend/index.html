@@ -6,6 +6,8 @@
   <meta name="theme-color" content="#B45309">
   <meta name="description" content="Doce Luz - Sistema Web e Mobile-First para gestao de faturamento, custos, entradas, saidas, produtos, clientes e vitrine publica de catalogos.">
   <title>Doce Luz | Gestao Financeira e Catalogos</title>
+  <link rel="icon" type="image/png" href="/assets/brand/favicon.png">
+  <link rel="apple-touch-icon" href="/assets/brand/logo-doce-luz-icon-192.png">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="/css/styles.css">
 </head>
@@ -14,22 +16,12 @@
     <!-- Sidebar Lateral Fixa (Visivel em Desktop >= 768px no modo Admin) -->
     <aside id="sidebar" class="sidebar" aria-label="Navegacao Administrativa">
       <div class="sidebar-brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="4"></circle>
-            <path d="M12 2v2"></path>
-            <path d="M12 20v2"></path>
-            <path d="m4.93 4.93 1.41 1.41"></path>
-            <path d="m17.66 17.66 1.41 1.41"></path>
-            <path d="M2 12h2"></path>
-            <path d="M20 12h2"></path>
-            <path d="m6.34 17.66-1.41 1.41"></path>
-            <path d="m19.07 4.93-1.41 1.41"></path>
-          </svg>
+        <div class="brand-mark brand-mark-photo" aria-hidden="true">
+          <img src="/assets/brand/logo-doce-luz-icon-192.png" alt="Logo Doce Luz" class="brand-logo-img">
         </div>
         <div class="brand-copy">
           <span class="brand-name">Doce Luz</span>
-          <span class="brand-subtitle">Gestao &amp; Artesanato</span>
+          <span class="brand-subtitle">Velas Aromaticas</span>
         </div>
       </div>
 
@@ -81,6 +73,19 @@
           </svg>
           <span>Pedidos Online</span>
         </a>
+        <a href="#estoque" class="sidebar-link" data-nav="estoque">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 3v18h18"></path>
+            <path d="M7 14l4-4 4 4 5-5"></path>
+          </svg>
+          <span>Estoque Dinamico</span>
+        </a>
+        <a href="#whatsapp" class="sidebar-link" data-nav="whatsapp">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+          </svg>
+          <span>WhatsApp Vendas</span>
+        </a>
       </nav>
 
       <div class="sidebar-footer">
@@ -107,18 +112,8 @@
     <div class="workspace-shell">
       <header id="topbar" class="topbar">
         <a href="#painel" id="topbar-brand-link" class="topbar-brand">
-          <span class="brand-mark brand-mark-sm" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="4"></circle>
-              <path d="M12 2v2"></path>
-              <path d="M12 20v2"></path>
-              <path d="m4.93 4.93 1.41 1.41"></path>
-              <path d="m17.66 17.66 1.41 1.41"></path>
-              <path d="M2 12h2"></path>
-              <path d="M20 12h2"></path>
-              <path d="m6.34 17.66-1.41 1.41"></path>
-              <path d="m19.07 4.93-1.41 1.41"></path>
-            </svg>
+          <span class="brand-mark brand-mark-sm brand-mark-photo" aria-hidden="true">
+            <img src="/assets/brand/logo-doce-luz-icon-192.png" alt="Logo Doce Luz" class="brand-logo-img">
           </span>
           <span class="topbar-brand-text">
             <strong>Doce Luz</strong>

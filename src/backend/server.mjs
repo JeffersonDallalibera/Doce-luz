@@ -86,6 +86,22 @@ if (PAYMENT_MODE === 'mercadopago') {
   mercadoPago = createMercadoPagoClient({ accessToken: process.env.MP_ACCESS_TOKEN });
 }
 
+const WHATSAPP_MODE = process.env.WHATSAPP_MODE || 'simulated';
+if (WHATSAPP_MODE === 'evolution' && (process.env.WHATSAPP_WEBHOOK_TOKEN || '').length < 24) {
+  console.error('[ERRO] WHATSAPP_MODE=evolution exige WHATSAPP_WEBHOOK_TOKEN com pelo menos 24 caracteres.');
+  process.exit(1);
+}
+if (WHATSAPP_MODE === 'meta' && !process.env.WHATSAPP_APP_SECRET) {
+  console.error('[ERRO] WHATSAPP_MODE=meta exige WHATSAPP_APP_SECRET para validar a assinatura do webhook.');
+  process.exit(1);
+}
+if (isProduction && WHATSAPP_MODE === 'simulated') {
+  console.log('[INFO] WHATSAPP_MODE=simulated em producao: webhook WhatsApp desabilitado (403).');
+}
+if (isProduction && !process.env.TRUST_PROXY_HOPS) {
+  console.log('[WARN] TRUST_PROXY_HOPS nao definido: atras de proxy, todos os clientes compartilharao o IP do proxy no rate limit.');
+}
+
 const app = createApp({
   store,
   authSecret: process.env.AUTH_SECRET,
@@ -101,6 +117,7 @@ server.listen(PORT, HOST, () => {
   console.log(`[OK] Doce Luz rodando em http://${HOST}:${PORT}`);
   console.log(`[INFO] Dados: ${persistence ? 'PostgreSQL (DATABASE_URL)' : 'memoria (sem DATABASE_URL)'}`);
   console.log(`[INFO] Pagamentos: ${PAYMENT_MODE} | E-mail: ${MAIL_MODE} -> ${app.mailer.notifyEmail}`);
+  console.log(`[INFO] WhatsApp: ${process.env.WHATSAPP_MODE || 'simulated'}${process.env.WHATSAPP_ALLOWED_GROUP_JID ? ` | Grupo: ${process.env.WHATSAPP_ALLOWED_GROUP_JID}` : ''}`);
 });
 
 let expiryTimer = null;

@@ -1454,3 +1454,144 @@ dialog.modal-dialog::backdrop {
   font-size: 0.8rem;
   color: var(--text-muted);
 }
+
+/* Logo Oficial Doce Luz */
+.brand-mark-photo {
+  padding: 0;
+  overflow: hidden;
+  background: #f5e9d6;
+  border: 1px solid rgba(180, 83, 9, 0.25);
+}
+
+.brand-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.vitrine-hero-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 1rem;
+}
+
+.vitrine-hero-logo {
+  width: 112px;
+  height: auto;
+  flex-shrink: 0;
+  filter: drop-shadow(0 4px 12px rgba(120, 90, 50, 0.16));
+}
+
+.vitrine-hero-copy {
+  flex: 1;
+}
+
+@media (min-width: 768px) {
+  .vitrine-hero-brand {
+    flex-direction: row;
+    text-align: left;
+    align-items: center;
+  }
+
+  .vitrine-hero-logo {
+    width: 124px;
+  }
+}
+
+/* Editor rico de itens dentro do modal de Catalogo (foto, preco e descricao) */
+.catalog-selector-item-rich {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.8rem;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-surface, #ffffff);
+}
+
+.catalog-selector-item-rich:last-child {
+  border-bottom: none;
+}
+
+.catalog-row-top {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.catalog-row-thumb {
+  width: 52px;
+  height: 52px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle, #f3ecdf);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.catalog-row-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.catalog-row-thumb svg {
+  width: 24px;
+  height: 24px;
+  color: var(--text-muted);
+}
+
+.catalog-row-fields {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.6rem;
+}
+
+.catalog-row-img-controls {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.catalog-row-img-controls input[type="text"] {
+  flex: 1;
+  min-width: 140px;
+}
+
+@media (min-width: 768px) {
+  .catalog-row-fields {
+    grid-template-columns: 160px 1fr;
+    align-items: end;
+  }
+}
+
+/* Central WhatsApp e Bolhas de Mensagem */
+.wa-msg-bubble {
+  margin-top: 0.45rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  font-size: 0.86rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+}
+
+.wa-msg-in {
+  background: var(--bg-subtle, #f7f3ec);
+  border-left: 3px solid var(--border-color);
+}
+
+.wa-msg-out {
+  margin-bottom: 0;
+  background: rgba(21, 128, 61, 0.08);
+  border-left: 3px solid var(--color-income, #15803d);
+  color: var(--text-primary);
+}

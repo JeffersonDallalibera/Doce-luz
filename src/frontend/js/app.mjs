@@ -57,8 +57,10 @@ import {
   renderStockView,
   renderWhatsAppView,
 } from './ops-views.mjs';
+import { renderTodayView } from './today-view.mjs';
 
 export const SUPPORTED_VIEWS = [
+  'hoje',
   'painel',
   'financeiro',
   'produtos',
@@ -77,6 +79,7 @@ export const SUPPORTED_VIEWS = [
 export const STORE_VIEWS = new Set(['vitrine', 'conta', 'meus-pedidos', 'pedido']);
 
 const SECTION_TITLES = {
+  hoje: 'Hoje',
   painel: 'Painel Executivo',
   financeiro: 'Financeiro & Vendas',
   produtos: 'Produtos & Estoque',
@@ -108,7 +111,7 @@ export function parseHashRoute(rawHash, isAuthenticated = false) {
 
   if (!cleaned) {
     return {
-      view: isAuthenticated ? 'painel' : 'vitrine',
+      view: isAuthenticated ? 'hoje' : 'vitrine',
       slug: '',
     };
   }
@@ -138,7 +141,7 @@ export function parseHashRoute(rawHash, isAuthenticated = false) {
   }
 
   return {
-    view: isAuthenticated ? 'painel' : 'login',
+    view: isAuthenticated ? 'hoje' : 'login',
     slug: '',
   };
 }
@@ -932,7 +935,7 @@ function renderLoginView() {
       const res = await api.login({ email, password });
       state.admin = res?.admin || getStoredAdmin() || { name: 'Administrador', email };
       showToast(`Bem-vindo(a), ${state.admin.name}!`, 'success');
-      navigateTo('#painel');
+      navigateTo('#hoje');
     } catch (err) {
       const prefix = err.status === 429 ? '[ALERTA] Limite de tentativas atingido:' : '[ERRO]';
       if (errorBanner) {
@@ -3245,7 +3248,7 @@ async function handleRouteChange() {
   }
 
   if (parsed.view === 'login' && hasToken) {
-    navigateTo('#painel');
+    navigateTo('#hoje');
     return;
   }
 
@@ -3268,6 +3271,9 @@ async function handleRouteChange() {
       break;
     case 'login':
       renderLoginView();
+      break;
+    case 'hoje':
+      await renderTodayView(getStoreViewCtx());
       break;
     case 'painel':
       await renderDashboardView();

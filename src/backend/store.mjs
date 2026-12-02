@@ -2297,6 +2297,104 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       .reverse();
   }
 
+  /* --- Tela Hoje (pendencias do dia) --- */
+
+  function localDateString(d = new Date()) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function addDaysToDate(dateStr, days) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + days));
+    return dt.toISOString().slice(0, 10);
+  }
+
+  function getTodayOverview({ today } = {}) {
+    const todayStr = typeof today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(today) ? today : localDateString();
+    const limit = addDaysToDate(todayStr, 7);
+
+    const summarizeOrder = (o) => ({
+      id: o.id,
+      numero: o.order_number,
+      cliente: o.customer_name || null,
+      total: o.total_amount,
+      delivery_method: o.delivery_method || null,
+      fulfillment_status: o.fulfillment_status,
+      payment_status: o.payment_status,
+      created_at: o.created_at,
+    });
+
+    const activeFulfillment = ['RECEBIDO', 'EM_PREPARO', 'PRONTO'];
+    const storeOrders = listStoreOrdersAdmin();
+    const ativos = storeOrders.filter(
+      (o) => activeFulfillment.includes(o.fulfillment_status) && o.payment_status !== 'CANCELADO'
+    );
+    const porStatus = { RECEBIDO: 0, EM_PREPARO: 0, PRONTO: 0 };
+    for (const o of ativos) porStatus[o.fulfillment_status] += 1;
+    const pendentesPgto = storeOrders.filter(
+      (o) => o.payment_status === 'PENDENTE' && o.fulfillment_status !== 'CANCELADO'
+    );
+
+    const collectEntries = (type) => {
+      const list = [];
+      let total = 0;
+      for (const e of tables.financial_entries.values()) {
+        if (e.entry_type !== type || e.status !== 'PENDENTE') continue;
+        if (e.competence_date > limit) continue;
+        total = roundMoney(total + e.amount);
+        list.push({
+          id: e.id,
+          descricao: e.description || null,
+          valor: e.amount,
+          data: e.competence_date,
+          vencida: e.competence_date < todayStr,
+        });
+      }
+      list.sort((a, b) => a.data.localeCompare(b.data));
+      return { quantidade: list.length, total, itens: list.slice(0, 20) };
+    };
+
+    const estoqueItens = [];
+    for (const p of tables.products.values()) {
+      if (p.is_active === false) continue;
+      if (Number(p.stock_qty) <= Number(p.min_stock_qty)) {
+        estoqueItens.push({ id: p.id, name: p.name, stock_qty: p.stock_qty, min_stock_qty: p.min_stock_qty });
+      }
+    }
+    estoqueItens.sort((a, b) => a.stock_qty - b.stock_qty);
+
+    let vendasQtd = 0;
+    let vendasTotal = 0;
+    for (const o of tables.orders.values()) {
+      if (o.status === 'CANCELADO') continue;
+      const isStore = tables.store_orders.has(o.id);
+      if (isStore && o.status !== 'PAGO') continue;
+      if (String(o.competence_date || o.occurred_at || o.created_at || '').slice(0, 10) !== todayStr) continue;
+      vendasQtd += 1;
+      vendasTotal = roundMoney(vendasTotal + o.total_amount);
+    }
+
+    return {
+      hoje: todayStr,
+      pedidosLoja: {
+        quantidade: ativos.length,
+        por_status: porStatus,
+        itens: ativos.slice(0, 20).map(summarizeOrder),
+      },
+      pagamentosPendentes: {
+        quantidade: pendentesPgto.length,
+        total: roundMoney(pendentesPgto.reduce((s, o) => s + o.total_amount, 0)),
+        itens: pendentesPgto.slice(0, 20).map(summarizeOrder),
+      },
+      contasVencendo: collectEntries('SAIDA'),
+      aReceber: collectEntries('ENTRADA'),
+      estoqueBaixo: { quantidade: estoqueItens.length, itens: estoqueItens.slice(0, 20) },
+      vendasHoje: { quantidade: vendasQtd, total: vendasTotal },
+      geradoEm: new Date().toISOString(),
+    };
+  }
+
   /* --- Painel Executivo (Dashboard Consolidado) --- */
 
   function getDashboard({ from, to } = {}) {
@@ -3407,6 +3505,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     listOrders,
     createOrder,
     getDashboard,
+    getTodayOverview,
     registerCustomerAccount,
     authenticateCustomer,
     getCustomerAccount,

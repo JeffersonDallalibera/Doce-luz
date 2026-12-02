@@ -468,6 +468,15 @@ export function createApp({
     return resolvedStore.getDashboard({ from: query.get('from'), to: query.get('to') });
   });
 
+  route('GET', '/api/today', ({ req, query }) => {
+    requireAdmin(req);
+    const date = query.get('date');
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw new StoreError('Data invalida. Use o formato YYYY-MM-DD.', 400, 'INVALID_DATE');
+    }
+    return resolvedStore.getTodayOverview({ today: date || undefined });
+  });
+
   function crud(basePath, { list, get, create, update, remove, validate, listKey, entityKey, listFilters }) {
     route('GET', basePath, ({ req, query }) => {
       requireAdmin(req);

@@ -323,7 +323,7 @@ test('[FRONTEND] styles.css e app.mjs - Design System Mobile-First, breakpoints 
   assert.match(css, /font-size:\s*16px/);
   assert.match(css, /min-height:\s*(44|48|54)px/);
 
-  for (const requiredView of ['painel', 'financeiro', 'produtos', 'clientes', 'catalogos', 'vitrine', 'login']) {
+  for (const requiredView of ['painel', 'financeiro', 'produtos', 'clientes', 'catalogos', 'pedidos-online', 'vitrine', 'login', 'conta', 'meus-pedidos', 'pedido']) {
     assert.ok(SUPPORTED_VIEWS.includes(requiredView), `View ausente em SUPPORTED_VIEWS: ${requiredView}`);
     assert.ok(appJs.includes(requiredView), `Referencia de view ausente em app.mjs: ${requiredView}`);
   }

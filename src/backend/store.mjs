@@ -895,7 +895,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     for (const catalog of tables.catalogs.values()) {
       list.push(buildAdminCatalogDetail(catalog));
     }
-    list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    list.sort((a, b) => b.created_at.localeCompare(a.created_at) || (b.item_count || 0) - (a.item_count || 0));
     return list;
   }
 
@@ -1023,7 +1023,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
         list.push(buildPublicCatalogSummary(catalog));
       }
     }
-    list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    list.sort((a, b) => b.created_at.localeCompare(a.created_at) || (b.item_count || 0) - (a.item_count || 0));
     return list;
   }
 
@@ -1035,6 +1035,67 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       }
     }
     return null;
+  }
+
+  /**
+   * Snapshot em tempo real para exportacao administrativa do catalogo (PDF/CSV/JSON).
+   * Sem catalogId: todos os produtos ativos com preco de venda vigente.
+   * Com catalogId: itens daquele catalogo com preco final (custom_price ?? sale_price).
+   */
+  function getCatalogExportData({ catalogId = null } = {}) {
+    let catalog = null;
+    let rows = [];
+    if (catalogId) {
+      catalog = tables.catalogs.get(String(catalogId));
+      if (!catalog) {
+        throw new StoreError('Catalogo nao encontrado.', 404, 'CATALOG_NOT_FOUND');
+      }
+      const items = [...tables.catalog_items.values()]
+        .filter((ci) => ci.catalog_id === catalog.id)
+        .sort((a, b) => a.sort_order - b.sort_order);
+      for (const ci of items) {
+        const p = tables.products.get(ci.product_id);
+        if (!p || p.is_active === false) continue;
+        rows.push({ product: p, final_price: roundMoney(ci.custom_price ?? p.sale_price), featured: Boolean(ci.featured) });
+      }
+    } else {
+      rows = [...tables.products.values()]
+        .filter((p) => p.is_active !== false)
+        .map((p) => ({ product: p, final_price: roundMoney(p.sale_price), featured: false }));
+    }
+
+    const categoryOrder = [];
+    const byCategory = new Map();
+    for (const row of rows) {
+      const category = row.product.category || 'Outros';
+      if (!byCategory.has(category)) {
+        byCategory.set(category, []);
+        categoryOrder.push(category);
+      }
+      byCategory.get(category).push({
+        product_id: row.product.id,
+        sku: row.product.sku,
+        name: row.product.name,
+        description: row.product.description || '',
+        category,
+        unit: row.product.unit,
+        image_url: row.product.image_url || null,
+        sale_price: roundMoney(row.product.sale_price),
+        final_price: row.final_price,
+        cost_price: roundMoney(row.product.cost_price),
+        stock_qty: roundQty(row.product.stock_qty),
+        featured: row.featured,
+      });
+    }
+
+    return {
+      generated_at: new Date().toISOString(),
+      catalog: catalog
+        ? { id: catalog.id, slug: catalog.slug, title: catalog.title, description: catalog.description, is_published: catalog.is_published }
+        : null,
+      total_products: rows.length,
+      categories: categoryOrder.map((name) => ({ name, items: byCategory.get(name) })),
+    };
   }
 
   /* --- Lancamentos Financeiros --- */
@@ -2393,121 +2454,341 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       is_active: true,
     });
 
-    const p1 = createProduct({
-      sku: 'DL-CX-BRIG-12',
-      name: 'Caixa Degustacao Brigadeiros Belgas (12 un)',
-      description:
-        'Selecao de 12 brigadeiros gourmet produzidos com chocolate belga Callebaut, pistache iraniano e caramelo salgado.',
-      category: 'CONFEITARIA_FINA',
-      unit: 'CX',
-      cost_price: 24.5,
-      sale_price: 68.0,
-      stock_qty: 45,
-      min_stock_qty: 8,
-      is_active: true,
-    });
+    const realCatalogProducts = [
+      // 1. Lembrancinhas Artesanais
+      createProduct({
+        sku: 'DL-LEM-URS-01',
+        name: 'Ursinhos',
+        description: 'Vela artesanal delicada, ideal para maternidade e cha de bebe.',
+        category: 'Lembrancinhas Artesanais',
+        unit: 'UN',
+        cost_price: 2.8,
+        sale_price: 8.0,
+        stock_qty: 60,
+        min_stock_qty: 15,
+        image_url: '/assets/catalogo/ursinhos.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-LEM-ANJ-01',
+        name: 'Anjinhos - Modelo 1',
+        description: 'Vela perfeita para batizados, primeira eucaristia e celebracoes.',
+        category: 'Lembrancinhas Artesanais',
+        unit: 'UN',
+        cost_price: 3.5,
+        sale_price: 10.0,
+        stock_qty: 50,
+        min_stock_qty: 12,
+        image_url: '/assets/catalogo/anjinhos-modelo-1.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-LEM-SAG-01',
+        name: 'Sagrada Familia',
+        description: 'Peca artesanal simbolizando protecao, fe e acolhimento.',
+        category: 'Lembrancinhas Artesanais',
+        unit: 'UN',
+        cost_price: 7.2,
+        sale_price: 20.0,
+        stock_qty: 35,
+        min_stock_qty: 8,
+        image_url: '/assets/catalogo/sagrada-familia.jpg',
+        is_active: true,
+      }),
+      // 2. Flores e Formas
+      createProduct({
+        sku: 'DL-FLR-ROS-01',
+        name: 'Rosas',
+        description: 'Petalas esculpidas com representatividade.',
+        category: 'Flores e Formas',
+        unit: 'UN',
+        cost_price: 3.4,
+        sale_price: 10.0,
+        stock_qty: 45,
+        min_stock_qty: 10,
+        image_url: '/assets/catalogo/rosas.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-FLR-PEO-01',
+        name: 'Peonias',
+        description: 'Vela volumosa e sofisticada para decoracao.',
+        category: 'Flores e Formas',
+        unit: 'UN',
+        cost_price: 4.2,
+        sale_price: 12.0,
+        stock_qty: 40,
+        min_stock_qty: 10,
+        image_url: '/assets/catalogo/peonias.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-FLR-LOT-01',
+        name: 'Flor de Lotus',
+        description: 'Simbolo de paz e harmonia em camadas.',
+        category: 'Flores e Formas',
+        unit: 'UN',
+        cost_price: 3.5,
+        sale_price: 10.0,
+        stock_qty: 40,
+        min_stock_qty: 10,
+        image_url: '/assets/catalogo/flor-de-lotus.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-FLR-CAC-01',
+        name: 'Cactos',
+        description: 'Design moderno e charmoso para ambientes.',
+        category: 'Flores e Formas',
+        unit: 'UN',
+        cost_price: 3.4,
+        sale_price: 10.0,
+        stock_qty: 36,
+        min_stock_qty: 8,
+        image_url: '/assets/catalogo/cactos.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-FLR-SUC-01',
+        name: 'Suculentas',
+        description: 'Detalhes naturais delicados para presentear.',
+        category: 'Flores e Formas',
+        unit: 'UN',
+        cost_price: 3.4,
+        sale_price: 10.0,
+        stock_qty: 38,
+        min_stock_qty: 8,
+        image_url: '/assets/catalogo/suculentas.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-FLR-MRO-01',
+        name: 'Mini Rosa',
+        description: 'Mesma elegancia e representatividade, ideal para brindes.',
+        category: 'Flores e Formas',
+        unit: 'UN',
+        cost_price: 2.1,
+        sale_price: 6.0,
+        stock_qty: 80,
+        min_stock_qty: 20,
+        image_url: '/assets/catalogo/mini-rosa.jpg',
+        is_active: true,
+      }),
+      // 3. Colecao Especial de Natal
+      createProduct({
+        sku: 'DL-NAT-PNO-01',
+        name: 'Papai Noel',
+        description: 'Vela natalina artesanal com acabamento delicado.',
+        category: 'Colecao Especial de Natal',
+        unit: 'UN',
+        cost_price: 3.6,
+        sale_price: 10.0,
+        stock_qty: 42,
+        min_stock_qty: 10,
+        image_url: '/assets/catalogo/papai-noel.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-NAT-PNP-01',
+        name: 'Papai Noel + Pinheirinho',
+        description: 'Dupla encantadora para decorar a mesa ou presentear.',
+        category: 'Colecao Especial de Natal',
+        unit: 'KIT',
+        cost_price: 7.4,
+        sale_price: 20.0,
+        stock_qty: 30,
+        min_stock_qty: 8,
+        image_url: '/assets/catalogo/papai-noel-pinheirinho.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-NAT-PNS-01',
+        name: 'Pinheirinho + Sagrada Familia',
+        description: 'Combinacao especial unindo tradicao, fe e luz.',
+        category: 'Colecao Especial de Natal',
+        unit: 'KIT',
+        cost_price: 11.2,
+        sale_price: 30.0,
+        stock_qty: 25,
+        min_stock_qty: 6,
+        image_url: '/assets/catalogo/pinheirinho-sagrada-familia.jpg',
+        is_active: true,
+      }),
+      // 4. Velinhas Presenteaveis
+      createProduct({
+        sku: 'DL-VEL-MAR-01',
+        name: 'Margaridas',
+        description: 'Delicadas como a simplicidade, simbolizam pureza, alegria e novos comecos. Obs.: Valor a partir de 25 unidades.',
+        category: 'Velinhas Presenteaveis',
+        unit: 'UN',
+        cost_price: 1.0,
+        sale_price: 3.0,
+        stock_qty: 150,
+        min_stock_qty: 50,
+        image_url: '/assets/catalogo/margaridas.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-VEL-TRI-01',
+        name: 'Trio Delicado',
+        description: 'Um mimo delicado, cheio de charme e carinho. Obs.: Valor a partir de 25 unidades.',
+        category: 'Velinhas Presenteaveis',
+        unit: 'UN',
+        cost_price: 1.05,
+        sale_price: 3.0,
+        stock_qty: 140,
+        min_stock_qty: 50,
+        image_url: '/assets/catalogo/trio-delicado.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-VEL-FNA-01',
+        name: 'Flor de Natal',
+        description: 'Um toque de encanto e espirito natalino em cada detalhe. Obs.: Valor a partir de 25 unidades.',
+        category: 'Velinhas Presenteaveis',
+        unit: 'UN',
+        cost_price: 0.9,
+        sale_price: 2.5,
+        stock_qty: 160,
+        min_stock_qty: 50,
+        image_url: '/assets/catalogo/flor-de-natal.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-VEL-MPE-01',
+        name: 'Mini Peonia',
+        description: 'Pequena no tamanho, gigante na delicadeza, perfeita para presentear. Obs.: Valor a partir de 25 unidades.',
+        category: 'Velinhas Presenteaveis',
+        unit: 'UN',
+        cost_price: 1.4,
+        sale_price: 4.0,
+        stock_qty: 120,
+        min_stock_qty: 40,
+        image_url: '/assets/catalogo/mini-peonia.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-VEL-CFP-01',
+        name: 'Circulo Florido (Tamanho P)',
+        description: 'Transforma simplicidade em encanto, levando beleza e carinho para qualquer cantinho. Obs.: Valor a partir de 25 unidades.',
+        category: 'Velinhas Presenteaveis',
+        unit: 'UN',
+        cost_price: 2.2,
+        sale_price: 6.0,
+        stock_qty: 90,
+        min_stock_qty: 30,
+        image_url: '/assets/catalogo/circulo-florido.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-VEL-CFG-01',
+        name: 'Circulo Florido (Tamanho G)',
+        description: 'Versao grande do circulo florido artesanal. Obs.: Valor a partir de 25 unidades.',
+        category: 'Velinhas Presenteaveis',
+        unit: 'UN',
+        cost_price: 3.2,
+        sale_price: 9.0,
+        stock_qty: 75,
+        min_stock_qty: 25,
+        image_url: '/assets/catalogo/circulo-florido.jpg',
+        is_active: true,
+      }),
+      // 5. Velas de Pote e Vasinhos
+      createProduct({
+        sku: 'DL-POT-VEL-01',
+        name: 'Velas de Potinho',
+        description: 'Ideais para lembrancinhas e kits aromaticos.',
+        category: 'Velas de Pote e Vasinhos',
+        unit: 'UN',
+        cost_price: 12.5,
+        sale_price: 35.0,
+        stock_qty: 32,
+        min_stock_qty: 8,
+        image_url: '/assets/catalogo/velas-de-potinho.jpg',
+        is_active: true,
+      }),
+      createProduct({
+        sku: 'DL-POT-VAS-01',
+        name: 'Vela de Vasinho',
+        description: 'Recipiente artesanal decorativo reutilizavel.',
+        category: 'Velas de Pote e Vasinhos',
+        unit: 'UN',
+        cost_price: 7.5,
+        sale_price: 20.0,
+        stock_qty: 34,
+        min_stock_qty: 8,
+        image_url: '/assets/catalogo/vela-de-vasinho.jpg',
+        is_active: true,
+      }),
+    ];
 
-    const p2 = createProduct({
-      sku: 'DL-KIT-LUZ-01',
-      name: 'Kit Presente Doce Luz (Vela Baunilha + Trufas)',
-      description:
-        'Caixa rigida artesanal contendo 1 vela aromatica de cera vegetal de baunilha (180g) e 6 trufas meio amargo.',
-      category: 'KITS_PRESENTE',
+    // Produto exclusivo de rascunho corporativo (tambem demonstra alerta de estoque baixo no Painel)
+    const pCorporate = createProduct({
+      sku: 'DL-CORP-KIT-01',
+      name: 'Kit Corporativo Personalizado (Sob Encomenda)',
+      description: 'Linha exclusiva para brindes empresariais com cartao personalizado. Consulte disponibilidade.',
+      category: 'Corporativo',
       unit: 'KIT',
-      cost_price: 42.0,
-      sale_price: 119.9,
-      stock_qty: 30,
-      min_stock_qty: 5,
-      is_active: true,
-    });
-
-    const p3 = createProduct({
-      sku: 'DL-BOLO-NOZ-KG',
-      name: 'Bolo Artesanal Nozes com Doce de Leite',
-      description:
-        'Massa amanteigada com nozes chilenas tostadas e duplo recheio de doce de leite artesanal cozido lentamente.',
-      category: 'BOLOS_ARTESANAIS',
-      unit: 'KG',
-      cost_price: 46.0,
-      sale_price: 115.0,
-      stock_qty: 18,
-      min_stock_qty: 4,
-      is_active: true,
-    });
-
-    // Produto propositalmente com estoque baixo apos vendas para demonstrar alerta no Painel Executivo
-    const p4 = createProduct({
-      sku: 'DL-PAO-MEL-UN',
-      name: 'Pao de Mel Especiarias Coberto 70% Cacau',
-      description:
-        'Receita tradicional com mel silvestre, cravo, canela, recheio cremoso e banho de chocolate 70% cacau.',
-      category: 'CONFEITARIA_FINA',
-      unit: 'UN',
-      cost_price: 4.8,
-      sale_price: 14.5,
-      stock_qty: 10,
-      min_stock_qty: 12,
-      is_active: true,
-    });
-
-    const p5 = createProduct({
-      sku: 'DL-VELA-LAV-180',
-      name: 'Vela Aromatica Cera de Coco Lavanda & Mel (180g)',
-      description:
-        'Vela artesanal 100% vegetal com pavio de algodao trancado em pote de vidro ambar reutilizavel.',
-      category: 'AROMAS_E_VELAS',
-      unit: 'UN',
-      cost_price: 19.2,
-      sale_price: 54.0,
-      stock_qty: 24,
-      min_stock_qty: 6,
-      is_active: true,
-    });
-
-    const p6 = createProduct({
-      sku: 'DL-BROWNIE-PCT',
-      name: 'Pacote Mini Brownies Flor de Sal (200g)',
-      description:
-        'Cubos de brownie denso com casquinha crocante, gotas meio amargo e finalizacao em flor de sal.',
-      category: 'CONFEITARIA_FINA',
-      unit: 'PCT',
-      cost_price: 11.5,
-      sale_price: 32.0,
-      stock_qty: 30,
+      cost_price: 18.0,
+      sale_price: 48.0,
+      stock_qty: 6,
       min_stock_qty: 10,
+      image_url: '/assets/catalogo/velas-de-potinho.jpg',
       is_active: true,
     });
 
-    // Catalogo 1: Publicado na Vitrine Publica
-    createCatalog({
-      slug: 'colecao-presentes-doce-luz',
-      title: 'Colecao Presentes & Confeitaria Doce Luz',
-      description:
-        'Doces finos artesanais, bolos de celebracao e kits presenteaveis feitos a mao sob encomenda.',
-      theme_accent: '#B45309',
-      is_published: true,
-      valid_until: formatOffsetDate(3, 28),
-      items: [
-        { product_id: p2.id, custom_price: 114.9, featured: true, sort_order: 0 },
-        { product_id: p1.id, custom_price: null, featured: true, sort_order: 1 },
-        { product_id: p3.id, custom_price: null, featured: false, sort_order: 2 },
-        { product_id: p5.id, custom_price: 49.9, featured: false, sort_order: 3 },
-        { product_id: p6.id, custom_price: null, featured: false, sort_order: 4 },
-      ],
-    });
+    const pUrsinho = realCatalogProducts[0];
+    const pSagrada = realCatalogProducts[2];
+    const pPeonias = realCatalogProducts[4];
+    const pNatalCombo = realCatalogProducts[11];
+    const pPotinho = realCatalogProducts[18];
+    const pVasinho = realCatalogProducts[19];
 
-    // Catalogo 2: Rascunho interno corporativo (nao deve aparecer na vitrine publica)
+    // Catalogo 1 (Rascunho interno corporativo - nao aparece na vitrine publica)
     createCatalog({
-      slug: 'catalogo-corporativo-fim-de-ano',
-      title: 'Linha Corporativa & Eventos Exclusivos (Rascunho)',
-      description: 'Tabela interna em preparacao para brindes empresariais acima de 30 unidades.',
+      slug: 'linha-corporativa-eventos',
+      title: 'Linha Corporativa & Eventos (Rascunho)',
+      description: 'Tabela interna para pedidos empresariais e kits personalizados acima de 10 unidades.',
       theme_accent: '#78350F',
       is_published: false,
       valid_until: null,
       items: [
-        { product_id: p2.id, custom_price: 105.0, featured: true, sort_order: 0 },
-        { product_id: p4.id, custom_price: 12.9, featured: false, sort_order: 1 },
+        { product_id: pCorporate.id, custom_price: 42.0, featured: true, sort_order: 0 },
+        { product_id: pPotinho.id, custom_price: 31.0, featured: false, sort_order: 1 },
       ],
+    });
+
+    // Catalogo 2 (Publicado: Colecao Especial de Natal)
+    createCatalog({
+      slug: 'colecao-especial-de-natal',
+      title: 'Colecao Especial de Natal',
+      description: 'Pecas artesanais para iluminar as festas de fim de ano.',
+      theme_accent: '#9F1239',
+      is_published: true,
+      valid_until: formatOffsetDate(2, 25),
+      items: [
+        { product_id: realCatalogProducts[9].id, custom_price: null, featured: true, sort_order: 0 },
+        { product_id: realCatalogProducts[10].id, custom_price: null, featured: true, sort_order: 1 },
+        { product_id: realCatalogProducts[11].id, custom_price: null, featured: true, sort_order: 2 },
+        { product_id: realCatalogProducts[14].id, custom_price: null, featured: false, sort_order: 3 },
+      ],
+    });
+
+    // Catalogo 3 (Principal publicado na Vitrine Publica - todos os produtos do PDF oficial)
+    createCatalog({
+      slug: 'catalogo-oficial-doce-luz',
+      title: 'Catalogo Oficial Doce Luz - Velas Aromaticas',
+      description:
+        'Velas decorativas e aromaticas artesanais. Personalize modelos e cores para sua ocasiao. Pedidos acima de 10 unidades iguais tem valor especial.',
+      theme_accent: '#B45309',
+      is_published: true,
+      valid_until: formatOffsetDate(6, 28),
+      items: realCatalogProducts.map((prod, idx) => ({
+        product_id: prod.id,
+        custom_price: null,
+        featured: idx === 2 || idx === 4 || idx === 11 || idx === 18,
+        sort_order: idx,
+      })),
     });
 
     // Historico financeiro e pedidos distribuidos nos ultimos 3 meses + mes atual
@@ -2523,23 +2804,23 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       entry_type: 'SAIDA',
       classification: 'CUSTO_FIXO',
       status: 'PAGO',
-      description: 'Aluguel e Condominio Cozinha Artesanal',
-      amount: 1450.0,
+      description: 'Aluguel e Condominio Atelie Doce Luz',
+      amount: 950.0,
       payment_method: 'PIX',
       competence_date: dateM2Cost,
-      notes: 'Despesa fixa mensal do atelie de producao.',
+      notes: 'Despesa fixa mensal do atelie de producao artesanal.',
     });
 
     createOrder({
       customer_id: c1.id,
       payment_method: 'PIX',
-      discount_amount: 40.0,
+      discount_amount: 20.0,
       status: 'PAGO',
       competence_date: dateM2,
-      notes: 'Encomenda evento corporativo trimestral.',
+      notes: 'Encomenda lembrancinhas de maternidade e batizado.',
       items: [
-        { product_id: p2.id, quantity: 10, unit_price: 119.9 },
-        { product_id: p1.id, quantity: 8, unit_price: 68.0 },
+        { product_id: pUrsinho.id, quantity: 20, unit_price: 8.0 },
+        { product_id: pSagrada.id, quantity: 10, unit_price: 20.0 },
       ],
     });
 
@@ -2548,8 +2829,8 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       entry_type: 'SAIDA',
       classification: 'CUSTO_FIXO',
       status: 'PAGO',
-      description: 'Aluguel e Condominio Cozinha Artesanal',
-      amount: 1450.0,
+      description: 'Aluguel e Condominio Atelie Doce Luz',
+      amount: 950.0,
       payment_method: 'PIX',
       competence_date: dateM1Cost,
     });
@@ -2558,8 +2839,8 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       entry_type: 'SAIDA',
       classification: 'DESPESA_OPERACIONAL',
       status: 'PAGO',
-      description: 'Embalagens Rigidas, Fitas de Cetim e Etiquetas',
-      amount: 380.0,
+      description: 'Cera Vegetal, Essencias, Pavios e Embalagens',
+      amount: 340.0,
       payment_method: 'CARTAO_CREDITO',
       competence_date: dateM1,
     });
@@ -2570,11 +2851,11 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       discount_amount: 0,
       status: 'PAGO',
       competence_date: dateM1,
-      notes: 'Fornecimento mensal cafeteria parceira.',
+      notes: 'Reposicao kits aromaticos para revenda parceira.',
       items: [
-        { product_id: p1.id, quantity: 12, unit_price: 68.0 },
-        { product_id: p3.id, quantity: 6, unit_price: 115.0 },
-        { product_id: p6.id, quantity: 10, unit_price: 32.0 },
+        { product_id: pPotinho.id, quantity: 10, unit_price: 35.0 },
+        { product_id: pVasinho.id, quantity: 12, unit_price: 20.0 },
+        { product_id: pPeonias.id, quantity: 10, unit_price: 12.0 },
       ],
     });
 
@@ -2583,8 +2864,8 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       entry_type: 'SAIDA',
       classification: 'CUSTO_FIXO',
       status: 'PAGO',
-      description: 'Aluguel, Energia Eletrica e Gas Industrial',
-      amount: 1620.0,
+      description: 'Aluguel, Energia Eletrica e Insumos do Atelie',
+      amount: 1080.0,
       payment_method: 'TRANSFERENCIA',
       competence_date: dateM0Early,
     });
@@ -2592,14 +2873,13 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     createOrder({
       customer_id: c3.id,
       payment_method: 'CARTAO_CREDITO',
-      discount_amount: 19.6,
+      discount_amount: 15.0,
       status: 'PAGO',
       competence_date: dateM0Early,
-      notes: 'Presentes aniversario familiar.',
+      notes: 'Presentes de fim de ano personalizados.',
       items: [
-        { product_id: p2.id, quantity: 4, unit_price: 119.9 },
-        { product_id: p5.id, quantity: 5, unit_price: 54.0 },
-        { product_id: p4.id, quantity: 4, unit_price: 14.5 },
+        { product_id: pPotinho.id, quantity: 6, unit_price: 35.0 },
+        { product_id: pNatalCombo.id, quantity: 5, unit_price: 30.0 },
       ],
     });
 
@@ -2611,8 +2891,8 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       competence_date: dateM0Mid,
       notes: 'Pedido revenda faturado para 15 dias.',
       items: [
-        { product_id: p5.id, quantity: 6, unit_price: 54.0 },
-        { product_id: p6.id, quantity: 8, unit_price: 32.0 },
+        { product_id: pVasinho.id, quantity: 8, unit_price: 20.0 },
+        { product_id: pPeonias.id, quantity: 10, unit_price: 12.0 },
       ],
     });
 
@@ -2620,8 +2900,8 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       entry_type: 'SAIDA',
       classification: 'DESPESA_OPERACIONAL',
       status: 'PENDENTE',
-      description: 'Manutencao Preventiva Forno Convector',
-      amount: 290.0,
+      description: 'Reposicao de Moldes de Silicone e Cartoes Personalizados',
+      amount: 210.0,
       payment_method: 'BOLETO',
       competence_date: dateM0Mid,
     });
@@ -2688,6 +2968,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     deleteCatalog,
     getPublicCatalogs,
     getPublicCatalogBySlug,
+    getCatalogExportData,
     listFinancialEntries,
     getFinancialEntryById,
     createFinancialEntry,

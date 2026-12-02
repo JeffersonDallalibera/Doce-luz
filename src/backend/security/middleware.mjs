@@ -450,3 +450,61 @@ export function requireCustomerAuth(req, secret) {
     },
   };
 }
+
+/**
+ * Le o corpo binario bruto (ex.: upload de imagem) com limite estrito de bytes.
+ * Rejeita com { statusCode: 413 } quando exceder o limite e { statusCode: 400 } quando vazio.
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} [maxBytes=5242880]
+ * @returns {Promise<Buffer>}
+ */
+export function readBinaryBody(req, maxBytes = 5 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    if (!req || typeof req.on !== 'function') {
+      reject(createBodyError(400, 'Requisicao HTTP invalida para leitura de corpo.'));
+      return;
+    }
+    const limit = Number.isInteger(maxBytes) && maxBytes > 0 ? maxBytes : 5 * 1024 * 1024;
+    const declared = Number(req.headers?.['content-length']);
+    if (Number.isFinite(declared) && declared > limit) {
+      if (typeof req.resume === 'function') req.resume();
+      reject(createBodyError(413, 'Arquivo excede o tamanho maximo permitido.'));
+      return;
+    }
+
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+      fn(value);
+    };
+    function onData(chunk) {
+      if (settled) return;
+      total += chunk.length;
+      if (total > limit) {
+        if (typeof req.resume === 'function') req.resume();
+        finish(reject, createBodyError(413, 'Arquivo excede o tamanho maximo permitido.'));
+        return;
+      }
+      chunks.push(chunk);
+    }
+    function onEnd() {
+      if (total === 0) {
+        finish(reject, createBodyError(400, 'Nenhum arquivo foi enviado.'));
+        return;
+      }
+      finish(resolve, Buffer.concat(chunks, total));
+    }
+    function onError() {
+      finish(reject, createBodyError(400, 'Falha ao receber o arquivo enviado.'));
+    }
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+  });
+}

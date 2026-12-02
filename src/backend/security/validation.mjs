@@ -1292,3 +1292,57 @@ export function validateStorePaymentInput(body, orderPaymentMethod) {
   }
   return { ok: true, data, errors: [] };
 }
+
+export const IMAGE_UPLOAD_MAX_BYTES = 5 * 1024 * 1024;
+const IMAGE_MIME_TO_EXT = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
+/**
+ * Detecta o tipo real da imagem pela assinatura binaria (magic bytes).
+ * Retorna 'image/jpeg' | 'image/png' | 'image/webp' ou null (SVG, HTML, executaveis, etc.).
+ * @param {Buffer} buffer
+ */
+export function detectImageMimeType(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
+  if (
+    buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 &&
+    buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') {
+    return 'image/webp';
+  }
+  return null;
+}
+
+/**
+ * Valida upload de imagem de produto: tipo declarado compativel com a assinatura real e limite de 5 MB.
+ * @param {{ mimeType?: string, buffer: Buffer }} input
+ * @returns {{ ok: boolean, data?: { mimeType: string, ext: string }, errors: string[] }}
+ */
+export function validateImageUploadPayload({ mimeType, buffer } = {}) {
+  const errors = [];
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    return { ok: false, errors: ['Nenhum arquivo de imagem foi enviado.'] };
+  }
+  if (buffer.length > IMAGE_UPLOAD_MAX_BYTES) {
+    errors.push('A imagem excede o tamanho maximo de 5 MB.');
+  }
+  const declared = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  if (!IMAGE_MIME_TO_EXT[declared]) {
+    errors.push('Formato nao permitido. Envie imagens JPG, PNG ou WebP.');
+  }
+  const detected = detectImageMimeType(buffer);
+  if (!detected) {
+    errors.push('O conteudo enviado nao e uma imagem JPG, PNG ou WebP valida.');
+  } else if (IMAGE_MIME_TO_EXT[declared] && detected !== declared) {
+    errors.push('O tipo declarado do arquivo nao corresponde ao conteudo da imagem.');
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data: { mimeType: detected, ext: IMAGE_MIME_TO_EXT[detected] }, errors: [] };
+}

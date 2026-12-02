@@ -543,6 +543,64 @@ export async function cancelAdminStoreOrder(id, reason) {
   });
 }
 
+/* --- Upload de Imagens e Exportacao do Catalogo (Somente Admin) --- */
+
+export async function uploadProductImage(file) {
+  const token = getToken();
+  const headers = {
+    Accept: 'application/json',
+    'Content-Type': file?.type || 'application/octet-stream',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const response = await fetch('/api/uploads/images', {
+    method: 'POST',
+    headers,
+    credentials: 'same-origin',
+    body: file,
+  });
+  const payload = await response.json().catch(() => null);
+  if (response.status === 401) {
+    clearSession();
+    if (unauthorizedCallback) unauthorizedCallback(payload);
+  }
+  if (!response.ok) {
+    const detailed = Array.isArray(payload?.errors) ? payload.errors.join(' ') : '';
+    throw new ApiError(payload?.error || detailed || `Falha ao enviar imagem (${response.status})`, response.status, payload);
+  }
+  return payload;
+}
+
+export async function fetchCatalogExport({ catalogId = null, format = 'html' } = {}) {
+  const token = getToken();
+  const basePath = catalogId
+    ? `/api/catalogs/${encodeURIComponent(catalogId)}/export`
+    : '/api/catalogs/export';
+  const url = `${basePath}?format=${encodeURIComponent(format)}`;
+  const headers = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const response = await fetch(url, {
+    method: 'GET',
+    headers,
+    credentials: 'same-origin',
+  });
+  if (response.status === 401) {
+    clearSession();
+    if (unauthorizedCallback) unauthorizedCallback(null);
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new ApiError(payload?.error || `Falha ao exportar catalogo (${response.status})`, response.status, payload);
+  }
+  if (format === 'json') {
+    return response.json();
+  }
+  return response.text();
+}
+
 /* --- Notificacoes (Admin) --- */
 
 export async function getNotifications(filters = {}) {
@@ -602,5 +660,7 @@ export const api = {
   getAdminStoreOrders,
   updateAdminStoreOrderStatus,
   cancelAdminStoreOrder,
+  uploadProductImage,
+  fetchCatalogExport,
   getNotifications,
 };

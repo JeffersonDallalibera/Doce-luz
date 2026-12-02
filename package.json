@@ -11,11 +11,15 @@
     "dev": "node --watch src/backend/server.mjs",
     "db:migrate": "node scripts/migrate.mjs",
     "db:status": "node scripts/migrate.mjs --status",
+    "agent:audit": "node scripts/agent-audit.mjs",
+    "ai:tokens": "node scripts/token-budget.mjs",
+    "ai:map": "node scripts/codebase-map.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:dba": "node --test tests/dba.test.mjs",
     "test:security": "node --test tests/security.test.mjs",
     "test:backend": "node --test tests/backend.test.mjs",
-    "test:frontend": "node --test tests/frontend.test.mjs"
+    "test:frontend": "node --test tests/frontend.test.mjs",
+    "test:agents": "node --test tests/agents.test.mjs"
   },
   "dependencies": {
     "pg": "^8.23.1"

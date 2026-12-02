@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { createMemoryStore, StoreError } from './store.mjs';
 import { createMailer } from './mailer.mjs';
+import { buildCatalogCsv, buildCatalogHtml } from './catalog-export.mjs';
 import { signToken } from './security/crypto.mjs';
 import {
   applySecurityHeaders,
@@ -12,6 +13,7 @@ import {
   requireAdminAuth,
   requireCustomerAuth,
   readJsonBody,
+  readBinaryBody,
   getClientIp,
   buildAuthCookie,
   buildLogoutCookie,
@@ -30,6 +32,8 @@ import {
   validatePasswordResetConfirmInput,
   validateStoreOrderStatusInput,
   validateAccountDeletionInput,
+  validateImageUploadPayload,
+  IMAGE_UPLOAD_MAX_BYTES,
 } from './security/validation.mjs';
 import {
   verifyMercadoPagoSignature,
@@ -39,6 +43,12 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_STATIC_DIR = path.resolve(__dirname, '..', 'frontend');
+const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
+const DEFAULT_ASSETS_DIR = path.join(PROJECT_ROOT, 'assets');
+const DEFAULT_UPLOADS_DIR = process.env.UPLOADS_DIR
+  ? path.resolve(process.env.UPLOADS_DIR)
+  : path.join(PROJECT_ROOT, 'uploads');
+const SAFE_IMAGE_PATH = /^[a-z0-9][a-z0-9_-]*(\/[a-z0-9][a-z0-9_-]*)*\.(jpg|jpeg|png|webp)$/i;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -100,6 +110,8 @@ export function createApp({
   orderExpiryMinutes = Number(process.env.ORDER_EXPIRY_MINUTES) || 0,
   policyVersion = process.env.PRIVACY_POLICY_VERSION || '1.0',
   persistence = null,
+  assetsDir = DEFAULT_ASSETS_DIR,
+  uploadsDir = DEFAULT_UPLOADS_DIR,
 } = {}) {
   const paymentMode = payments.mode || process.env.PAYMENT_MODE || 'simulated';
   const mercadoPago = payments.mercadoPago || null;
@@ -128,6 +140,8 @@ export function createApp({
   const storeOrderLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 30 });
   const passwordResetLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 5 });
   const staticRoot = path.resolve(staticDir);
+  const assetsRoot = path.resolve(assetsDir);
+  const uploadsRoot = path.resolve(uploadsDir);
 
   function requireAdmin(req) {
     const auth = requireAdminAuth(req, secret);
@@ -458,6 +472,64 @@ export function createApp({
     listKey: 'products', entityKey: 'product',
     listFilters: { search: 'search', category: 'category', active: 'active' },
   });
+  /* Admin - Upload seguro de imagens e Exportacao em tempo real do catalogo */
+  route('POST', '/api/uploads/images', async ({ req }) => {
+    requireAdmin(req);
+    const buffer = await readBinaryBody(req, IMAGE_UPLOAD_MAX_BYTES);
+    const mimeType = req.headers['content-type'] || '';
+    const valid = assertValid(validateImageUploadPayload({ mimeType, buffer }));
+    fs.mkdirSync(uploadsRoot, { recursive: true });
+    const filename = `${randomUUID()}.${valid.ext}`;
+    fs.writeFileSync(path.join(uploadsRoot, filename), buffer);
+    return {
+      __status: 201,
+      image_url: `/uploads/${filename}`,
+      mimeType: valid.mimeType,
+      size: buffer.length,
+    };
+  });
+
+  function handleCatalogExport({ req, res, query, catalogId = null }) {
+    requireAdmin(req);
+    const format = String(query.get('format') || 'json').trim().toLowerCase();
+    const data = s.getCatalogExportData({ catalogId });
+    const slugPart = data.catalog?.slug || 'catalogo-completo-doce-luz';
+
+    if (format === 'json') {
+      return { export: data };
+    }
+    if (format === 'csv') {
+      const csv = buildCatalogCsv(data);
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${slugPart}.csv"`,
+        'Content-Length': Buffer.byteLength(csv),
+        'Cache-Control': 'no-store',
+      });
+      res.end(csv);
+      return { __raw: true };
+    }
+    if (format === 'html') {
+      const base = publicBaseUrl || `http://${req.headers.host || 'localhost'}`;
+      const html = buildCatalogHtml(data, { baseUrl: base });
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': Buffer.byteLength(html),
+        'Cache-Control': 'no-store',
+      });
+      res.end(html);
+      return { __raw: true };
+    }
+    throw new HttpError(400, "Formato invalido. Use 'json', 'csv' ou 'html'.");
+  }
+
+  route('GET', '/api/catalogs/export', ({ req, res, query }) =>
+    handleCatalogExport({ req, res, query, catalogId: null })
+  );
+  route('GET', '/api/catalogs/:id/export', ({ req, res, params, query }) =>
+    handleCatalogExport({ req, res, query, catalogId: params.id })
+  );
+
   crud('/api/catalogs', {
     list: s.listCatalogs, get: s.getCatalogById, create: s.createCatalog,
     update: s.updateCatalog, remove: s.deleteCatalog, validate: validateCatalogInput,
@@ -593,6 +665,34 @@ export function createApp({
 
   /* --- Arquivos estaticos --- */
 
+  function serveMediaFile(req, res, rootDir, relPath) {
+    if (!SAFE_IMAGE_PATH.test(relPath)) {
+      return sendJson(res, 403, { error: 'Acesso negado.' });
+    }
+    const target = path.resolve(rootDir, relPath);
+    if (!target.startsWith(rootDir + path.sep)) {
+      return sendJson(res, 403, { error: 'Acesso negado.' });
+    }
+    let stat = null;
+    try {
+      stat = fs.statSync(target);
+    } catch {
+      stat = null;
+    }
+    if (!stat || !stat.isFile()) {
+      return sendJson(res, 404, { error: 'Imagem nao encontrada.' });
+    }
+    const ext = path.extname(target).toLowerCase();
+    const content = fs.readFileSync(target);
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Content-Length': content.length,
+      'Cache-Control': 'public, max-age=3600',
+    });
+    if (req.method === 'HEAD') return res.end();
+    return res.end(content);
+  }
+
   function serveStatic(req, res, pathname) {
     let decoded;
     try {
@@ -602,6 +702,13 @@ export function createApp({
     }
     if (decoded.includes('\0')) {
       return sendJson(res, 400, { error: 'Caminho invalido.' });
+    }
+
+    if (decoded.startsWith('/uploads/')) {
+      return serveMediaFile(req, res, uploadsRoot, decoded.slice('/uploads/'.length));
+    }
+    if (decoded.startsWith('/assets/')) {
+      return serveMediaFile(req, res, assetsRoot, decoded.slice('/assets/'.length));
     }
 
     const relative = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
@@ -677,6 +784,9 @@ export function createApp({
             if (persistence && method !== 'GET' && method !== 'HEAD') {
               await persistence.flush();
             }
+          }
+          if (result?.__raw || res.headersSent) {
+            return;
           }
           const { __status: status = 200, ...payload } = result || {};
           return sendJson(res, status, payload);

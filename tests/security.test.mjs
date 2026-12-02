@@ -21,6 +21,8 @@ import {
   validateCustomerSignupInput,
   validateStoreOrderInput,
   validateStorePaymentInput,
+  validateImageUploadPayload,
+  IMAGE_UPLOAD_MAX_BYTES,
 } from '../src/backend/security/validation.mjs';
 
 import {
@@ -749,5 +751,24 @@ describe('[SECURITY] Recuperacao de senha, LGPD, status de pedido e webhook', ()
     assert.equal(mapMercadoPagoStatus('approved'), 'APROVADO');
     assert.equal(mapMercadoPagoStatus('rejected'), 'RECUSADO');
     assert.equal(mapMercadoPagoStatus('desconhecido'), 'PENDENTE');
+  });
+
+  test('[OK] validacao de upload de imagem exige magic bytes reais (JPG/PNG/WebP) e limite de 5MB', () => {
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0, 0]);
+    const jpgHeader = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0]);
+    const webpHeader = Buffer.from('RIFF\x24\x00\x00\x00WEBPVP8 ', 'latin1');
+    const svgFake = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+
+    assert.equal(validateImageUploadPayload({ mimeType: 'image/png', buffer: pngHeader }).ok, true);
+    assert.equal(validateImageUploadPayload({ mimeType: 'image/jpeg', buffer: jpgHeader }).ok, true);
+    assert.equal(validateImageUploadPayload({ mimeType: 'image/webp', buffer: webpHeader }).ok, true);
+
+    assert.equal(validateImageUploadPayload({ mimeType: 'image/png', buffer: svgFake }).ok, false);
+    assert.equal(validateImageUploadPayload({ mimeType: 'image/svg+xml', buffer: svgFake }).ok, false);
+    assert.equal(validateImageUploadPayload({ mimeType: 'image/jpeg', buffer: pngHeader }).ok, false);
+
+    const oversized = Buffer.alloc(IMAGE_UPLOAD_MAX_BYTES + 16);
+    pngHeader.copy(oversized, 0);
+    assert.equal(validateImageUploadPayload({ mimeType: 'image/png', buffer: oversized }).ok, false);
   });
 });

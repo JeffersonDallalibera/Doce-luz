@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: doce-luz-erp
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm run db:migrate && npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: PUBLIC_BASE_URL
+        value: https://doceluzvelas.com.br
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_SSL
+        value: "true"
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: TOKEN_TTL_SECONDS
+        value: "28800"
+      - key: ADMIN_EMAIL
+        value: admin@doceluzvelas.com.br
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_NAME
+        value: Administrador Doce Luz
+      - key: ORDER_EXPIRY_MINUTES
+        value: "60"
+      - key: MAIL_MODE
+        value: resend
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        value: "Doce Luz Velas <pedidos@mail.doceluzvelas.com.br>"
+      - key: MAIL_REPLY_TO
+        value: pedidos@doceluzvelas.com.br
+      - key: PAYMENT_MODE
+        value: simulated

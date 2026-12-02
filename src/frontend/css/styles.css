@@ -1247,3 +1247,210 @@ dialog.modal-dialog::backdrop {
     box-shadow: none !important;
   }
 }
+
+/* ==========================================================================
+   Fotos de Produtos, Upload Admin, Loja Online e Validacao de Pedidos
+   ========================================================================== */
+
+.vitrine-product-media {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-md, 10px);
+  overflow: hidden;
+  background: var(--bg-subtle, #f3ecdf);
+  margin-bottom: 0.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-color);
+}
+
+.vitrine-product-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.vitrine-product-media.is-placeholder svg {
+  width: 48px;
+  height: 48px;
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
+.image-upload-box {
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius-md, 10px);
+  padding: 0.85rem;
+  background: var(--bg-subtle, #f7f3ec);
+}
+
+.image-upload-row {
+  display: flex;
+  gap: 0.85rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+}
+
+.image-upload-thumb {
+  width: 96px;
+  height: 96px;
+  border-radius: var(--radius-md, 10px);
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.image-upload-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.image-upload-thumb svg {
+  width: 34px;
+  height: 34px;
+  color: var(--text-muted);
+}
+
+.catalog-images-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 0.85rem;
+  max-height: 55vh;
+  overflow-y: auto;
+  padding: 0.25rem;
+}
+
+.catalog-img-card {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 10px);
+  padding: 0.6rem;
+  background: var(--bg-surface, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.catalog-img-preview {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-subtle, #f3ecdf);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.catalog-img-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.catalog-img-preview svg {
+  width: 32px;
+  height: 32px;
+  color: var(--text-muted);
+}
+
+.catalog-img-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  font-size: 0.86rem;
+}
+
+.store-auth-wrap {
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.checkout-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.checkout-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 0.92rem;
+}
+
+.checkout-total-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 0.65rem;
+  font-size: 1.05rem;
+}
+
+.orders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.order-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.order-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.order-card-items {
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+  padding: 0.5rem 0.65rem;
+  background: var(--bg-subtle, #f7f3ec);
+  border-radius: 6px;
+}
+
+.order-card-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--border-color);
+}
+
+.tracking-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.tracking-item {
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--accent-primary, #b45309);
+  font-size: 0.9rem;
+}
+
+.text-muted-sm {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}

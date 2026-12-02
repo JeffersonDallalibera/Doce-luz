@@ -46,6 +46,13 @@ import {
   startOfRangeISO,
   todayISO,
 } from './formatters.mjs';
+import {
+  openCheckoutModal,
+  renderAccountView,
+  renderAdminStoreOrdersView,
+  renderMyOrdersView,
+  renderOrderDetailView,
+} from './store-views.mjs';
 
 export const SUPPORTED_VIEWS = [
   'painel',
@@ -53,6 +60,7 @@ export const SUPPORTED_VIEWS = [
   'produtos',
   'clientes',
   'catalogos',
+  'pedidos-online',
   'vitrine',
   'login',
   'conta',
@@ -68,6 +76,7 @@ const SECTION_TITLES = {
   produtos: 'Produtos & Estoque',
   clientes: 'Cadastro de Clientes',
   catalogos: 'Gestao de Catalogos',
+  'pedidos-online': 'Pedidos Online',
   vitrine: 'Vitrine Publica',
   login: 'Acesso Administrativo',
   conta: 'Minha Conta',
@@ -91,7 +100,7 @@ export function parseHashRoute(rawHash, isAuthenticated = false) {
 
   if (!cleaned) {
     return {
-      view: isAuthenticated ? 'painel' : 'login',
+      view: isAuthenticated ? 'painel' : 'vitrine',
       slug: '',
     };
   }
@@ -223,6 +232,7 @@ const state = {
   vitrineCatalogs: [],
   vitrineActiveCatalog: null,
   vitrineSearch: '',
+  vitrineCategory: '',
   vitrineCart: new Map(),
   vitrineCartSlug: '',
 
@@ -440,6 +450,7 @@ function normalizePublicCatalogDetail(raw, fallbackSlug) {
       sale_price: salePrice,
       custom_price: customPrice,
       final_price: Number.isFinite(finalPrice) ? finalPrice : 0,
+      image_url: item.image_url || prod.image_url || null,
       featured: Boolean(item.featured),
     };
   });
@@ -499,7 +510,7 @@ async function renderVitrineView(slug) {
 
     if (state.pendingCheckout && getCustomerToken() && state.vitrineCart.size > 0) {
       state.pendingCheckout = false;
-      openCheckoutModal(state.vitrineActiveCatalog);
+      openCheckoutModal(getStoreViewCtx(), state.vitrineActiveCatalog);
     }
   } catch (err) {
     main.innerHTML = `
@@ -537,13 +548,35 @@ function persistCart() {
   });
 }
 
+function getStoreViewCtx() {
+  return {
+    state,
+    qs,
+    qsa,
+    openModal,
+    closeModal,
+    showToast,
+    navigateTo,
+    persistCart,
+    syncShellChrome,
+  };
+}
+
+const PRODUCT_FALLBACK_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2c1.5 2 2.5 3.5 2.5 5a2.5 2.5 0 0 1-5 0c0-1.5 1-3 2.5-5Z"></path><rect x="7" y="11" width="10" height="11" rx="1.5"></rect></svg>`;
+
 function paintVitrineContent() {
   const main = qs('#main-view');
   const cat = state.vitrineActiveCatalog;
   if (!main || !cat) return;
 
+  const categories = [...new Set(cat.items.map((i) => i.category).filter(Boolean))];
+  if (state.vitrineCategory && !categories.includes(state.vitrineCategory)) {
+    state.vitrineCategory = '';
+  }
+
   const searchTerm = state.vitrineSearch.trim().toLowerCase();
   const filteredItems = cat.items.filter((item) => {
+    if (state.vitrineCategory && item.category !== state.vitrineCategory) return false;
     if (!searchTerm) return true;
     return (
       item.name.toLowerCase().includes(searchTerm) ||
@@ -567,6 +600,22 @@ function paintVitrineContent() {
     })
     .join('');
 
+  const categoryChipsHtml =
+    categories.length > 1
+      ? `<div class="tab-bar" style="margin-top:0.75rem;" role="tablist" aria-label="Filtrar por colecao">
+          <button type="button" class="tab-chip ${state.vitrineCategory === '' ? 'active' : ''}" data-vitrine-cat="">Todas (${cat.items.length})</button>
+          ${categories
+            .map(
+              (catName) => `
+              <button type="button" class="tab-chip ${state.vitrineCategory === catName ? 'active' : ''}" data-vitrine-cat="${escapeHtml(catName)}">
+                ${escapeHtml(catName)}
+              </button>
+            `
+            )
+            .join('')}
+        </div>`
+      : '';
+
   const productsHtml =
     filteredItems.length === 0
       ? `<div class="empty-state"><p>Nenhum produto encontrado neste catalogo para a busca informada.</p></div>`
@@ -578,9 +627,13 @@ function paintVitrineContent() {
                 item.custom_price !== null &&
                 item.sale_price > 0 &&
                 item.custom_price < item.sale_price;
+              const photoHtml = item.image_url
+                ? `<div class="vitrine-product-media"><img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.name)}" loading="lazy"></div>`
+                : `<div class="vitrine-product-media is-placeholder">${PRODUCT_FALLBACK_SVG}</div>`;
               return `
                 <article class="vitrine-product-card ${item.featured ? 'is-featured' : ''}">
                   <div>
+                    ${photoHtml}
                     <div class="item-card-top" style="margin-bottom:0.4rem;">
                       <span class="badge badge-neutral">${escapeHtml(item.category)}</span>
                       ${item.featured ? '<span class="badge badge-warning">[DESTAQUE]</span>' : ''}
@@ -637,7 +690,8 @@ function paintVitrineContent() {
 
       <div class="card" style="margin-bottom:1rem;">
         <label for="vitrine-search-input">Buscar item no catalogo</label>
-        <input type="search" id="vitrine-search-input" placeholder="Digite nome, aroma ou categoria..." value="${escapeHtml(state.vitrineSearch)}">
+        <input type="search" id="vitrine-search-input" placeholder="Digite nome, aroma ou colecao..." value="${escapeHtml(state.vitrineSearch)}">
+        ${categoryChipsHtml}
       </div>
 
       ${productsHtml}
@@ -661,7 +715,7 @@ function paintVitrineContent() {
       }
 
       <footer style="margin-top:2rem;padding:1rem 0;border-top:1px solid var(--border-color);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;font-size:0.84rem;color:var(--text-muted);">
-        <span>Doce Luz - Catalogo Digital Mobile-First</span>
+        <span>Doce Luz Velas Aromaticas | Instagram @doce_luzvelas | WhatsApp 49 999844071</span>
         <a href="${isAuth ? '#painel' : '#login'}">${isAuth ? 'Painel Administrativo' : 'Acesso Administrativo'}</a>
       </footer>
     </div>
@@ -677,6 +731,13 @@ function paintVitrineContent() {
       nextInput.focus();
       if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
     }
+  });
+
+  qsa('[data-vitrine-cat]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.vitrineCategory = btn.getAttribute('data-vitrine-cat') || '';
+      paintVitrineContent();
+    });
   });
 
   qsa('[data-vitrine-inc]', main).forEach((btn) => {
@@ -719,7 +780,7 @@ function paintVitrineContent() {
       navigateTo('#conta');
       return;
     }
-    openCheckoutModal(cat);
+    openCheckoutModal(getStoreViewCtx(), cat);
   });
 }
 
@@ -2156,6 +2217,27 @@ function openProductModal(product = null) {
         <textarea id="prod-desc" rows="2" placeholder="Notas olfativas, composicao artesanal...">${escapeHtml(product?.description || '')}</textarea>
       </div>
 
+      <div class="image-upload-box">
+        <span class="field-label">Imagem do Produto (Catalogo e Vitrine)</span>
+        <div class="image-upload-row">
+          <div id="prod-img-preview" class="image-upload-thumb">
+            ${
+              product?.image_url
+                ? `<img src="${escapeHtml(product.image_url)}" alt="${escapeHtml(product?.name || 'Preview')}">`
+                : PRODUCT_FALLBACK_SVG
+            }
+          </div>
+          <div style="flex:1;min-width:180px;display:flex;flex-direction:column;gap:0.45rem;">
+            <input type="file" id="prod-image-file" accept="image/jpeg,image/png,image/webp">
+            <input type="text" id="prod-image-url" maxlength="500" value="${escapeHtml(product?.image_url || '')}" placeholder="Ou cole uma URL segura (/uploads/... ou https://...)">
+            <div style="display:flex;gap:0.45rem;align-items:center;flex-wrap:wrap;">
+              <button type="button" id="btn-prod-clear-img" class="btn btn-ghost btn-sm">Remover Imagem</button>
+              <span id="prod-img-status" class="text-muted-sm">JPG, PNG ou WebP ate 5 MB.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <label class="checkbox-row">
         <input type="checkbox" id="prod-active" ${product?.is_active !== false ? 'checked' : ''}>
         <span>Produto ativo para vendas e catalogos</span>
@@ -2175,6 +2257,44 @@ function openProductModal(product = null) {
     const costInp = qs('#prod-cost', container);
     const saleInp = qs('#prod-sale', container);
     const previewEl = qs('#prod-margin-preview', container);
+    const imgUrlInp = qs('#prod-image-url', container);
+    const imgFileInp = qs('#prod-image-file', container);
+    const imgPreview = qs('#prod-img-preview', container);
+    const imgStatus = qs('#prod-img-status', container);
+
+    function syncImgPreview(url) {
+      if (!imgPreview) return;
+      imgPreview.innerHTML = url
+        ? `<img src="${escapeHtml(url)}" alt="Preview do produto">`
+        : PRODUCT_FALLBACK_SVG;
+    }
+
+    imgUrlInp?.addEventListener('input', () => {
+      syncImgPreview(imgUrlInp.value.trim());
+    });
+
+    qs('#btn-prod-clear-img', container)?.addEventListener('click', () => {
+      if (imgUrlInp) imgUrlInp.value = '';
+      if (imgFileInp) imgFileInp.value = '';
+      syncImgPreview('');
+      if (imgStatus) imgStatus.textContent = 'Imagem removida.';
+    });
+
+    imgFileInp?.addEventListener('change', async () => {
+      const file = imgFileInp.files?.[0];
+      if (!file) return;
+      if (imgStatus) imgStatus.textContent = '[INFO] Enviando imagem...';
+      try {
+        const res = await api.uploadProductImage(file);
+        if (imgUrlInp) imgUrlInp.value = res.image_url;
+        syncImgPreview(res.image_url);
+        if (imgStatus) imgStatus.textContent = '[OK] Imagem enviada com sucesso.';
+        showToast('Imagem enviada!', 'success');
+      } catch (err) {
+        if (imgStatus) imgStatus.textContent = `[ERRO] ${err.message}`;
+        showToast(`Falha no upload: ${err.message}`, 'error');
+      }
+    });
 
     function refreshMarginPreview() {
       const { profitAmount, marginPct } = calcProfitMargin(costInp?.value, saleInp?.value);
@@ -2204,6 +2324,7 @@ function openProductModal(product = null) {
         stock_qty: Number(qs('#prod-stock', container).value),
         min_stock_qty: Number(qs('#prod-min-stock', container).value),
         description: qs('#prod-desc', container).value.trim() || null,
+        image_url: imgUrlInp?.value.trim() || null,
         is_active: Boolean(qs('#prod-active', container).checked),
       };
 
@@ -2546,6 +2667,117 @@ async function renderCatalogsView() {
   }
 }
 
+async function triggerAdminCatalogExport({ catalogId = null, format = 'html', slugName = 'catalogo-doce-luz' } = {}) {
+  try {
+    showToast('Gerando exportacao em tempo real...', 'info');
+    const content = await api.fetchCatalogExport({ catalogId, format });
+    if (format === 'csv') {
+      const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${slugName}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Planilha CSV exportada com sucesso!', 'success');
+      return;
+    }
+    const win = window.open('', '_blank');
+    if (win) {
+      win.document.open();
+      win.document.write(content);
+      win.document.close();
+      win.focus();
+      setTimeout(() => {
+        try {
+          win.print();
+        } catch {
+          // Usuario pode usar Ctrl+P na aba aberta
+        }
+      }, 450);
+    } else {
+      const blob = new Blob([content], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${slugName}.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Popup bloqueado: arquivo HTML editorial baixado para impressao em PDF.', 'info');
+    }
+  } catch (err) {
+    showToast(`Erro na exportacao: ${err.message}`, 'error');
+  }
+}
+
+function openCatalogImagesModal(catalog) {
+  const items = Array.isArray(catalog?.items) ? catalog.items : [];
+  const cardsHtml =
+    items.length === 0
+      ? `<div class="empty-state"><p>Este catalogo ainda nao possui produtos vinculados. Edite o catalogo para adicionar produtos.</p></div>`
+      : `<div class="catalog-images-grid">
+          ${items
+            .map((item) => {
+              const pid = String(item.product_id || item.id);
+              const prod = state.products.find((p) => String(p.id) === pid);
+              const imgUrl = prod?.image_url || item.image_url || '';
+              return `
+                <article class="catalog-img-card" data-img-card="${escapeHtml(pid)}">
+                  <div class="catalog-img-preview" data-img-preview="${escapeHtml(pid)}">
+                    ${imgUrl ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(item.name || prod?.name || 'Produto')}">` : PRODUCT_FALLBACK_SVG}
+                  </div>
+                  <div class="catalog-img-meta">
+                    <strong>${escapeHtml(item.name || prod?.name || 'Produto')}</strong>
+                    <small class="text-muted-sm">${escapeHtml(item.category || prod?.category || '')}</small>
+                  </div>
+                  <label class="btn btn-outline btn-sm btn-block" style="cursor:pointer;">
+                    <span>${imgUrl ? 'Trocar Imagem' : 'Inserir Imagem'}</span>
+                    <input type="file" accept="image/jpeg,image/png,image/webp" data-cat-img-upload="${escapeHtml(pid)}" class="hidden">
+                  </label>
+                </article>
+              `;
+            })
+            .join('')}
+        </div>`;
+
+  const html = `
+    <div class="form-grid">
+      <p style="margin:0;font-size:0.88rem;color:var(--text-secondary);">
+        Envie ou substitua as fotos dos produtos do catalogo <strong>${escapeHtml(catalog.title)}</strong>. As alteracoes refletem imediatamente na Vitrine Publica e na exportacao em PDF.
+      </p>
+      ${cardsHtml}
+      <div class="form-actions">
+        <button type="button" class="btn btn-primary" data-close-modal>Concluir</button>
+      </div>
+    </div>
+  `;
+
+  openModal(`Imagens do Catalogo - ${catalog.title}`, html, (container) => {
+    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+    qsa('[data-cat-img-upload]', container).forEach((input) => {
+      input.addEventListener('change', async () => {
+        const pid = input.getAttribute('data-cat-img-upload');
+        const file = input.files?.[0];
+        if (!file || !pid) return;
+        const preview = qs(`[data-img-preview="${CSS.escape(pid)}"]`, container);
+        try {
+          showToast('Enviando imagem...', 'info');
+          const up = await api.uploadProductImage(file);
+          await api.updateProduct(pid, { image_url: up.image_url });
+          const prod = state.products.find((p) => String(p.id) === pid);
+          if (prod) prod.image_url = up.image_url;
+          if (preview) {
+            preview.innerHTML = `<img src="${escapeHtml(up.image_url)}" alt="Foto atualizada">`;
+          }
+          showToast('Foto do produto atualizada no catalogo!', 'success');
+        } catch (err) {
+          showToast(`Falha ao atualizar foto: ${err.message}`, 'error');
+        }
+      });
+    });
+  });
+}
+
 function paintCatalogsView() {
   const main = qs('#main-view');
   if (!main) return;
@@ -2591,6 +2823,8 @@ function paintCatalogsView() {
                       ? `<a href="#vitrine/${encodeURIComponent(cat.slug)}" class="btn btn-outline btn-sm">Abrir na Vitrine</a>`
                       : ''
                   }
+                  <button type="button" class="btn btn-secondary btn-sm" data-cat-images="${escapeHtml(cat.id)}">Imagens</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-export-cat-pdf="${escapeHtml(cat.id)}" data-export-cat-slug="${escapeHtml(cat.slug)}">Exportar PDF</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-copy-cat-link="${escapeHtml(cat.slug)}">Copiar Link</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-edit-cat="${escapeHtml(cat.id)}">Editar</button>
                   <button type="button" class="btn btn-danger btn-sm" data-del-cat="${escapeHtml(cat.id)}">Excluir</button>
@@ -2606,10 +2840,11 @@ function paintCatalogsView() {
     <div class="page-header">
       <div class="page-title-group">
         <h1>Gestao de Catalogos</h1>
-        <p>Monte vitrines tematicas com precos promocionais e compartilhe o link direto com seus clientes.</p>
+        <p>Gerencie fotos dos produtos, monte vitrines tematicas e exporte o catalogo em tempo real (exclusivo Admin).</p>
       </div>
       <div class="page-actions">
-        <a href="#vitrine" class="btn btn-outline">Ver Vitrine Publica</a>
+        <button type="button" id="btn-export-all-pdf" class="btn btn-secondary">Exportar Todos (PDF)</button>
+        <button type="button" id="btn-export-all-csv" class="btn btn-outline">Exportar CSV</button>
         <button type="button" id="btn-new-catalog" class="btn btn-primary">+ Novo Catalogo</button>
       </div>
     </div>
@@ -2617,8 +2852,43 @@ function paintCatalogsView() {
     ${listHtml}
   `;
 
+  qs('#btn-export-all-pdf', main)?.addEventListener('click', () => {
+    triggerAdminCatalogExport({ catalogId: null, format: 'html', slugName: 'catalogo-completo-doce-luz' });
+  });
+
+  qs('#btn-export-all-csv', main)?.addEventListener('click', () => {
+    triggerAdminCatalogExport({ catalogId: null, format: 'csv', slugName: 'catalogo-completo-doce-luz' });
+  });
+
   qs('#btn-new-catalog', main)?.addEventListener('click', () => {
     openCatalogModal(null);
+  });
+
+  qsa('[data-export-cat-pdf]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-export-cat-pdf');
+      const slug = btn.getAttribute('data-export-cat-slug') || 'catalogo-doce-luz';
+      triggerAdminCatalogExport({ catalogId: id, format: 'html', slugName: slug });
+    });
+  });
+
+  qsa('[data-cat-images]', main).forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-cat-images');
+      btn.disabled = true;
+      try {
+        const detail = await api.getCatalog(id);
+        const fullCat = unwrapEntity(detail, ['catalog']) || {};
+        if (Array.isArray(detail?.items) && !Array.isArray(fullCat.items)) {
+          fullCat.items = detail.items;
+        }
+        openCatalogImagesModal(fullCat);
+      } catch (err) {
+        showToast(`Erro ao carregar imagens do catalogo: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
   });
 
   qsa('[data-copy-cat-link]', main).forEach((btn) => {
@@ -2859,7 +3129,7 @@ async function handleRouteChange() {
   const hasToken = Boolean(getToken());
   const parsed = parseHashRoute(window.location.hash, hasToken);
 
-  if (parsed.view !== 'vitrine' && parsed.view !== 'login' && !hasToken) {
+  if (!PUBLIC_VIEWS.has(parsed.view) && !hasToken) {
     state.currentView = 'login';
     state.currentSlug = '';
     syncShellChrome();
@@ -2880,6 +3150,15 @@ async function handleRouteChange() {
     case 'vitrine':
       await renderVitrineView(parsed.slug);
       break;
+    case 'conta':
+      await renderAccountView(getStoreViewCtx());
+      break;
+    case 'meus-pedidos':
+      await renderMyOrdersView(getStoreViewCtx());
+      break;
+    case 'pedido':
+      await renderOrderDetailView(getStoreViewCtx(), parsed.slug);
+      break;
     case 'login':
       renderLoginView();
       break;
@@ -2898,8 +3177,11 @@ async function handleRouteChange() {
     case 'catalogos':
       await renderCatalogsView();
       break;
+    case 'pedidos-online':
+      await renderAdminStoreOrdersView(getStoreViewCtx());
+      break;
     default:
-      renderLoginView();
+      await renderVitrineView('');
   }
 }
 
@@ -2909,6 +3191,7 @@ export async function initApp() {
   }
 
   state.admin = getStoredAdmin();
+  state.customer = getStoredCustomer();
 
   /* Fallback progressivo para clique externo em <dialog closedby="any"> */
   const dialog = qs('#app-modal');

@@ -1,6 +1,9 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createHmac } from 'node:crypto';
 
 import { createApp } from '../src/backend/app.mjs';
@@ -487,5 +490,103 @@ describe('[BACKEND] Ciclo de vida da loja, senha, LGPD e webhook', () => {
     assert.equal(clone.listStoreOrdersAdmin({}).length, ctx.store.listStoreOrdersAdmin({}).length);
     assert.equal(clone.listOrders({}).length, ctx.store.listOrders({}).length);
     assert.deepEqual(clone.exportSnapshot().order_status_history, snapshot.order_status_history);
+  });
+});
+
+describe('[BACKEND] Upload de Imagens e Exportacao do Catalogo (Somente Admin)', () => {
+  let ctx;
+  let adminToken;
+  let customerToken;
+  let tempUploadsDir;
+
+  before(async () => {
+    tempUploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'doceluz-uploads-'));
+    ctx = await startServer({ uploadsDir: tempUploadsDir });
+    const adminLogin = await ctx.call('POST', '/api/auth/login', {
+      body: { email: ADMIN.email, password: ADMIN.password },
+    });
+    adminToken = adminLogin.json.token;
+
+    const reg = await ctx.call('POST', '/api/store/auth/register', {
+      body: { name: 'Cliente Export', email: 'export@cliente.com.br', phone: '49999887766', password: 'Export2026x', accept_terms: true },
+    });
+    customerToken = reg.json.token;
+  });
+
+  after(async () => {
+    await ctx.close();
+    fs.rmSync(tempUploadsDir, { recursive: true, force: true });
+  });
+
+  it('[OK] upload de imagem e restrito ao Admin, valida magic bytes e serve a imagem em /uploads/', async () => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0, 0, 0, 0]);
+    const port = ctx.server.address().port;
+    const base = `http://127.0.0.1:${port}`;
+
+    const unauth = await fetch(`${base}/api/uploads/images`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png' },
+      body: pngBytes,
+    });
+    assert.equal(unauth.status, 401);
+
+    const asCustomer = await fetch(`${base}/api/uploads/images`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${customerToken}` },
+      body: pngBytes,
+    });
+    assert.equal(asCustomer.status, 403);
+
+    const asAdmin = await fetch(`${base}/api/uploads/images`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${adminToken}` },
+      body: pngBytes,
+    });
+    assert.equal(asAdmin.status, 201);
+    const data = await asAdmin.json();
+    assert.match(data.image_url, /^\/uploads\/[a-f0-9-]+\.png$/);
+
+    const served = await fetch(`${base}${data.image_url}`);
+    assert.equal(served.status, 200);
+    assert.equal(served.headers.get('content-type'), 'image/png');
+    assert.equal(served.headers.get('x-content-type-options'), 'nosniff');
+  });
+
+  it('[OK] exportacao do catalogo em tempo real (JSON/CSV/HTML) e restrita ao Admin e reflete novos produtos', async () => {
+    const anon = await ctx.call('GET', '/api/catalogs/export?format=json');
+    assert.equal(anon.status, 401);
+
+    const cust = await ctx.call('GET', '/api/catalogs/export?format=html', { token: customerToken });
+    assert.equal(cust.status, 403);
+
+    const created = await ctx.call('POST', '/api/products', {
+      token: adminToken,
+      body: {
+        sku: 'DL-REALTIME-99',
+        name: 'Vela Tempo Real Lavanda',
+        category: 'Flores e Formas',
+        unit: 'UN',
+        cost_price: 5,
+        sale_price: 18,
+        stock_qty: 12,
+        min_stock_qty: 2,
+      },
+    });
+    assert.equal(created.status, 201);
+
+    const jsonExp = await ctx.call('GET', '/api/catalogs/export?format=json', { token: adminToken });
+    assert.equal(jsonExp.status, 200);
+    assert.ok(jsonExp.json.export.total_products >= 20);
+
+    const csvExp = await ctx.call('GET', '/api/catalogs/export?format=csv', { token: adminToken });
+    assert.equal(csvExp.status, 200);
+    assert.match(csvExp.headers.get('content-type'), /text\/csv/);
+    assert.ok(csvExp.text.includes('Vela Tempo Real Lavanda'));
+
+    const htmlExp = await ctx.call('GET', '/api/catalogs/export?format=html', { token: adminToken });
+    assert.equal(htmlExp.status, 200);
+    assert.match(htmlExp.headers.get('content-type'), /text\/html/);
+    assert.ok(htmlExp.text.includes('Vela Tempo Real Lavanda'));
+    assert.ok(htmlExp.text.includes('@doce_luzvelas'));
   });
 });

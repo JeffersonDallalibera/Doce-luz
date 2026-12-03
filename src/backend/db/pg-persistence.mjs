@@ -76,6 +76,9 @@ export async function createPgPersistence({ connectionString, store, ssl, logger
       },
     },
   });
+  pool.on('connect', (client) => {
+    client.query('SET search_path TO public').catch(() => {});
+  });
 
   const columnsByTable = new Map();
   const jsonColumns = new Map();

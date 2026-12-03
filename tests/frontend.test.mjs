@@ -536,5 +536,7 @@ test('[FRONTEND] Catalogos: filtro e toggle Ativo/Inativo na tela de gestao', ()
   assert.ok(appJs.includes('data-cat-status-filter'), 'Chips de filtro Todos/Ativos/Inativos ausentes');
   assert.ok(appJs.includes('data-toggle-cat'), 'Botao Ativar/Desativar ausente');
   assert.ok(appJs.includes("'ATIVO' : 'INATIVO'"), 'Badge ATIVO/INATIVO ausente');
-  assert.ok(appJs.includes('updateCatalog(id, { is_published: next })'), 'Toggle deve usar PUT parcial');
+  assert.ok(appJs.includes('{ is_published: next }'), 'Toggle deve usar PUT parcial');
+  assert.ok(appJs.includes("'EXPIRADO'"), 'Badge EXPIRADO ausente');
+  assert.ok(appJs.includes('data-toggle-cat-clear-validity'), 'Reativacao de catalogo vencido ausente');
 });

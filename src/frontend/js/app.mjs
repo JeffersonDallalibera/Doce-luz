@@ -2502,11 +2502,12 @@ function paintCatalogsView() {
   if (!main) return;
 
   const statusFilter = state.catalogStatusFilter || 'todos';
-  const activeCount = state.catalogs.filter((c) => c.is_published === true).length;
+  const isLive = (c) => c.is_published === true && c.is_expired !== true;
+  const activeCount = state.catalogs.filter(isLive).length;
   const inactiveCount = state.catalogs.length - activeCount;
   const visibleCatalogs = state.catalogs.filter((c) => {
-    if (statusFilter === 'ativos') return c.is_published === true;
-    if (statusFilter === 'inativos') return c.is_published !== true;
+    if (statusFilter === 'ativos') return isLive(c);
+    if (statusFilter === 'inativos') return !isLive(c);
     return true;
   });
   const statusTabs = [
@@ -2541,15 +2542,20 @@ function paintCatalogsView() {
               cat.product_count ??
               (Array.isArray(cat.items) ? cat.items.length : 0);
             const accent = safeHexAccent(cat.theme_accent);
+            const live = isLive(cat);
+            const expired = cat.is_expired === true;
+            const statusLabel = live ? 'ATIVO' : expired && cat.is_published ? 'EXPIRADO' : 'INATIVO';
+            const statusClass = live ? 'badge-income' : expired && cat.is_published ? 'badge-warning' : 'badge-neutral';
+            const toggleLabel = expired ? 'Reativar' : cat.is_published ? 'Desativar' : 'Ativar';
             return `
               <article class="card" style="border-top:4px solid ${escapeHtml(accent)};display:flex;flex-direction:column;justify-content:space-between;gap:0.85rem;">
                 <div>
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.45rem;">
-                    <span class="badge ${cat.is_published ? 'badge-income' : 'badge-neutral'}">
-                      [${cat.is_published ? 'ATIVO' : 'INATIVO'}]
+                    <span class="badge ${statusClass}">
+                      [${statusLabel}]
                     </span>
                     <span style="font-size:0.8rem;color:var(--text-muted);">
-                      ${cat.valid_until ? `Valido ate ${escapeHtml(formatDateBR(cat.valid_until))}` : 'Sem expiracao'}
+                      ${cat.valid_until ? `${expired ? 'Venceu em' : 'Valido ate'} ${escapeHtml(formatDateBR(cat.valid_until))}` : 'Sem expiracao'}
                     </span>
                   </div>
                   <h2 style="margin:0;font-size:1.12rem;">${escapeHtml(cat.title)}</h2>
@@ -2565,14 +2571,14 @@ function paintCatalogsView() {
 
                 <div style="display:flex;flex-wrap:wrap;gap:0.45rem;padding-top:0.75rem;border-top:1px solid var(--border-color);">
                   ${
-                    cat.is_published
+                    live
                       ? `<a href="#vitrine/${encodeURIComponent(cat.slug)}" class="btn btn-outline btn-sm">Abrir na Vitrine</a>`
                       : ''
                   }
                   <button type="button" class="btn btn-secondary btn-sm" data-cat-images="${escapeHtml(cat.id)}">Imagens</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-export-cat-pdf="${escapeHtml(cat.id)}" data-export-cat-slug="${escapeHtml(cat.slug)}">Exportar PDF</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-copy-cat-link="${escapeHtml(cat.slug)}">Copiar Link</button>
-                  <button type="button" class="btn ${cat.is_published ? 'btn-outline' : 'btn-primary'} btn-sm" data-toggle-cat="${escapeHtml(cat.id)}" data-toggle-cat-next="${cat.is_published ? 'false' : 'true'}" aria-label="${cat.is_published ? 'Desativar' : 'Ativar'} catalogo ${escapeHtml(cat.title)}">${cat.is_published ? 'Desativar' : 'Ativar'}</button>
+                  <button type="button" class="btn ${live ? 'btn-outline' : 'btn-primary'} btn-sm" data-toggle-cat="${escapeHtml(cat.id)}" data-toggle-cat-next="${live ? 'false' : 'true'}" data-toggle-cat-clear-validity="${expired ? 'true' : 'false'}" aria-label="${toggleLabel} catalogo ${escapeHtml(cat.title)}">${toggleLabel}</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-edit-cat="${escapeHtml(cat.id)}">Editar</button>
                   <button type="button" class="btn btn-danger btn-sm" data-del-cat="${escapeHtml(cat.id)}">Excluir</button>
                 </div>
@@ -2611,13 +2617,26 @@ function paintCatalogsView() {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-toggle-cat');
       const next = btn.getAttribute('data-toggle-cat-next') === 'true';
+      const clearValidity = next && btn.getAttribute('data-toggle-cat-clear-validity') === 'true';
       btn.disabled = true;
       try {
-        await api.updateCatalog(id, { is_published: next });
+        // Catalogo vencido so volta a vitrine removendo a data de validade (ou editando-a no formulario)
+        const payload = clearValidity ? { is_published: true, valid_until: null } : { is_published: next };
+        await api.updateCatalog(id, payload);
         const cat = state.catalogs.find((x) => String(x.id) === String(id));
-        if (cat) cat.is_published = next;
+        if (cat) {
+          cat.is_published = next;
+          if (clearValidity) {
+            cat.valid_until = null;
+            cat.is_expired = false;
+          }
+        }
         showToast(
-          next ? 'Catalogo ativado: visivel na Vitrine Publica.' : 'Catalogo desativado: oculto da Vitrine Publica.',
+          clearValidity
+            ? 'Catalogo reativado sem data de validade. Edite o catalogo para definir uma nova data.'
+            : next
+            ? 'Catalogo ativado: visivel na Vitrine Publica.'
+            : 'Catalogo desativado: oculto da Vitrine Publica.',
           'success'
         );
         paintCatalogsView();

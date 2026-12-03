@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createHmac } from 'node:crypto';
 
 import { createApp } from '../src/backend/app.mjs';
-import { createMemoryStore } from '../src/backend/store.mjs';
+import { createMemoryStore, businessTodayIso, isCatalogExpired, isCatalogLive } from '../src/backend/store.mjs';
 
 const ADMIN = { email: 'admin@teste.com.br', password: 'Admin@Teste2026', name: 'Admin Teste' };
 const SECRET = 'segredo-backend-testes-doce-luz-0123456789abcdef';
@@ -149,6 +149,37 @@ describe('[BACKEND] API REST Admin', () => {
     const on = await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { is_published: true } });
     assert.equal(on.json.catalog.is_published, true);
     assert.equal((await ctx.call('GET', `/api/public/catalogs/${pub.slug}`)).status, 200);
+  });
+
+  it('[OK] catalogo com valid_until vencida sai da vitrine automaticamente e volta ao renovar a data', async () => {
+    const pub = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs[0];
+    const today = businessTodayIso();
+    const yesterday = businessTodayIso(new Date(Date.now() - 24 * 60 * 60 * 1000));
+
+    const expired = await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { valid_until: yesterday } });
+    assert.equal(expired.status, 200);
+    assert.equal(expired.json.catalog.is_published, true);
+    assert.equal(expired.json.catalog.is_expired, true);
+    const list = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs;
+    assert.equal(list.some((c) => c.slug === pub.slug), false);
+    assert.equal((await ctx.call('GET', `/api/public/catalogs/${pub.slug}`)).status, 404);
+
+    const renewed = await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { valid_until: today } });
+    assert.equal(renewed.json.catalog.is_expired, false);
+    assert.equal((await ctx.call('GET', `/api/public/catalogs/${pub.slug}`)).status, 200);
+
+    await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { valid_until: pub.valid_until ?? null } });
+  });
+
+  it('[OK] regras de validade do catalogo (isCatalogExpired / isCatalogLive)', () => {
+    const today = '2026-12-02';
+    assert.equal(isCatalogExpired({ valid_until: null }, today), false);
+    assert.equal(isCatalogExpired({ valid_until: '2026-12-02' }, today), false);
+    assert.equal(isCatalogExpired({ valid_until: '2026-12-01' }, today), true);
+    assert.equal(isCatalogLive({ is_published: true, valid_until: '2026-12-01' }, today), false);
+    assert.equal(isCatalogLive({ is_published: false, valid_until: null }, today), false);
+    assert.equal(isCatalogLive({ is_published: true, valid_until: '2027-01-01' }, today), true);
+    assert.equal(businessTodayIso(new Date('2026-12-03T02:30:00Z')), '2026-12-02');
   });
 
   it('[OK] serve arquivos estaticos e bloqueia path traversal', async () => {

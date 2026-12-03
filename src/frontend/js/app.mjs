@@ -488,10 +488,12 @@ function syncShellChrome() {
   }
 
   if (adminLink) {
-    if (isStoreView && isAuth) {
+    if (isStoreView) {
       adminLink.classList.remove('hidden');
-      adminLink.textContent = 'Voltar ao Painel';
-      adminLink.setAttribute('href', `#${getDefaultAdminView(state.admin)}`);
+      const adminLabel = qs('#topbar-admin-link-label');
+      if (adminLabel) adminLabel.textContent = isAuth ? 'Painel' : 'Admin';
+      adminLink.setAttribute('aria-label', isAuth ? 'Voltar ao painel administrativo' : 'Acesso administrativo');
+      adminLink.setAttribute('href', isAuth ? `#${getDefaultAdminView(state.admin)}` : '#login');
     } else {
       adminLink.classList.add('hidden');
     }

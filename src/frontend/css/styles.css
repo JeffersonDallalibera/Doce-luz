@@ -1757,6 +1757,12 @@ dialog.modal-dialog::backdrop {
 }
 
 /* Topbar publica compacta no celular: rotulos ficam so para leitores de tela */
+@media (max-width: 419px) {
+  .mode-public .topbar-brand-text {
+    display: none;
+  }
+}
+
 .mode-public .topbar-actions {
   min-width: 0;
   gap: 0.35rem;
@@ -1767,6 +1773,7 @@ dialog.modal-dialog::backdrop {
 }
 
 .mode-public #topbar-cart-btn > span:not(.topbar-cart-badge),
+.mode-public #topbar-admin-link > span,
 .mode-public #topbar-store-link > span {
   position: absolute;
   width: 1px;
@@ -1777,6 +1784,7 @@ dialog.modal-dialog::backdrop {
 }
 
 .mode-public #topbar-cart-btn,
+.mode-public #topbar-admin-link,
 .mode-public #topbar-store-link {
   min-width: 44px;
   min-height: 44px;
@@ -1793,6 +1801,7 @@ dialog.modal-dialog::backdrop {
   }
 
   .mode-public #topbar-cart-btn > span:not(.topbar-cart-badge),
+  .mode-public #topbar-admin-link > span,
   .mode-public #topbar-store-link > span {
     position: static;
     width: auto;

@@ -26,6 +26,7 @@ const TABLE_ORDER = [
   'notification_outbox',
   'order_status_history',
   'password_reset_tokens',
+  'admin_password_reset_tokens',
   'lgpd_consents',
   'payment_webhook_events',
   'stock_movements',

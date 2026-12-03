@@ -497,6 +497,26 @@ export async function storeForgotPassword(email) {
   });
 }
 
+export async function adminForgotPassword(email) {
+  return request('/api/auth/forgot-password', {
+    method: 'POST',
+    body: { email },
+    auth: false,
+  });
+}
+
+export async function adminResetPassword(token, password) {
+  return request('/api/auth/reset-password', {
+    method: 'POST',
+    body: { token, password },
+    auth: false,
+  });
+}
+
+export async function getAdminPermissions() {
+  return request('/api/admin/permissions', { method: 'GET', auth: true });
+}
+
 export async function storeResetPassword({ token, password }) {
   const data = await request('/api/store/auth/reset-password', {
     method: 'POST',
@@ -731,6 +751,9 @@ export const api = {
   createStoreOrder,
   payStoreOrder,
   storeForgotPassword,
+  adminForgotPassword,
+  adminResetPassword,
+  getAdminPermissions,
   storeResetPassword,
   storeExportData,
   storeDeleteAccount,

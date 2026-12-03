@@ -20,7 +20,8 @@ const EXPECTED_MIGRATIONS = [
   '006_create_indexes_and_views.sql',
   '007_create_store_accounts_payments_notifications.sql',
   '008_create_store_lifecycle_lgpd_webhooks.sql',
-  '009_create_dynamic_stock_and_whatsapp.sql'
+  '009_create_dynamic_stock_and_whatsapp.sql',
+  '010_create_admin_access_and_password_reset.sql'
 ];
 
 const EXPECTED_TABLES = [
@@ -43,7 +44,8 @@ const EXPECTED_TABLES = [
   'payment_webhook_events',
   'stock_movements',
   'whatsapp_sellers',
-  'whatsapp_messages'
+  'whatsapp_messages',
+  'admin_password_reset_tokens'
 ];
 
 const EXPECTED_VIEWS = [
@@ -219,7 +221,7 @@ describe('[DBA] Suite de Validacao Estrutural das Migrations PostgreSQL 15+', ()
       for (const stmt of statements.slice(1, -1)) {
         assert.match(
           stmt,
-          /^CREATE\s+(TABLE|INDEX|UNIQUE\s+INDEX|OR\s+REPLACE\s+VIEW)\b/i,
+          /^(CREATE\s+(TABLE|INDEX|UNIQUE\s+INDEX|OR\s+REPLACE\s+VIEW)\b|ALTER\s+TABLE\s+[a-z_]+\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\b)/i,
           `[ERRO] Instrucao DDL inesperada ou sem ponto-e-virgula em ${filename}: ${stmt}`
         );
       }
@@ -377,5 +379,16 @@ describe('[DBA] Suite de Validacao Estrutural das Migrations PostgreSQL 15+', ()
         `[ERRO] Emoji proibido detectado no arquivo ${path.relative(ROOT_DIR, filePath)}`
       );
     }
+  });
+});
+
+describe('[DBA] Migration 010 - controle de acesso e recuperacao de senha administrativa', () => {
+  it('[OK] cria admin_password_reset_tokens com hash unico, FK em cascata e password_changed_at', () => {
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, '010_create_admin_access_and_password_reset.sql'), 'utf8');
+    assert.match(sql, /ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+password_changed_at\s+TIMESTAMPTZ/i);
+    assert.match(sql, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+admin_password_reset_tokens/i);
+    assert.match(sql, /admin_user_id\s+UUID\s+NOT\s+NULL\s+REFERENCES\s+admin_users\(id\)\s+ON\s+DELETE\s+CASCADE/i);
+    assert.match(sql, /token_hash\s+CHAR\(64\)\s+NOT\s+NULL\s+UNIQUE/i);
+    assert.match(sql, /-- DROP TABLE IF EXISTS admin_password_reset_tokens;/);
   });
 });

@@ -7,7 +7,7 @@ const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=()
 const AUTH_COOKIE_NAME = 'doceluz_token';
 const BEARER_PATTERN = /^Bearer\s+([A-Za-z0-9._\-~+/=]+)$/i;
 const TOKEN_SAFE_CHARS = /^[A-Za-z0-9._\-~+/=]+$/;
-const ALLOWED_ADMIN_ROLES = new Set(['ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER']);
+const ALLOWED_ADMIN_ROLES = new Set(['ADMIN', 'MANAGER', 'OPERATOR', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER']);
 const MAX_TRACKED_BUCKETS = 5000;
 
 /**
@@ -227,6 +227,7 @@ export function requireAdminAuth(req, secret) {
       email,
       role,
     },
+    issuedAt: typeof payload.iat === 'number' ? payload.iat : null,
   };
 }
 

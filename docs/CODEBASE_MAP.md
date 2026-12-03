@@ -17,16 +17,17 @@ Gerado automaticamente por `npm run ai:map` (`scripts/codebase-map.mjs`). Leia e
 - `src/backend/whatsapp/parser.mjs` (216L, ~1991t) | exports: `normalizeForSearch, parseWhatsAppCommand, matchCatalogProduct`
 - `src/backend/whatsapp/provider.mjs` (183L, ~1701t) | exports: `verifyMetaWhatsAppSignature, verifyWhatsAppWebhookToken, extractInboundWhatsAppMessages, createWhatsAppProvider, MIN_WEBHOOK_TOKEN_LENGTH`
 - `src/backend/whatsapp/service.mjs` (289L, ~3005t) | exports: `createWhatsAppService`
-- `src/frontend/css/styles.css` (1667L, ~8388t)
+- `src/frontend/css/styles.css` (1680L, ~8439t)
 - `src/frontend/index.html` (252L, ~3432t)
 - `src/frontend/js/api.mjs` (787L, ~5211t) | exports: `getToken, setToken, getStoredAdmin, setStoredAdmin, clearSession, onUnauthorized, getCustomerToken, setCustomerToken, ...`
-- `src/frontend/js/app.mjs` (3574L, ~35515t) | exports: `parseHashRoute, getAllowedViews, getDefaultAdminView, parseResetTokenFromHash, parseRouteHash, initApp, SUPPORTED_VIEWS, STORE_VIEWS`
+- `src/frontend/js/app.mjs` (3664L, ~36404t) | exports: `parseHashRoute, getAllowedViews, getDefaultAdminView, parseResetTokenFromHash, parseRouteHash, initApp, SUPPORTED_VIEWS, STORE_VIEWS`
 - `src/frontend/js/charts.mjs` (215L, ~2323t) | exports: `renderMonthlyComparisonSvg, renderClassificationBreakdownSvg`
 - `src/frontend/js/formatters.mjs` (187L, ~1254t) | exports: `formatCurrency, formatPercent, formatDateBR, formatMonthShort, calcProfitMargin, slugifyCatalog, escapeHtml, formatClassificationLabel, ...`
 - `src/frontend/js/ops-views.mjs` (872L, ~9926t) | exports: `renderStockView, renderWhatsAppView, renderAdminUsersView`
 - `src/frontend/js/store-helpers.mjs` (152L, ~1230t) | exports: `computeCartSummary, cartToOrderItems, formatOrderStatusLabel, formatPaymentStatusLabel, formatDeliveryLabel, orderStatusBadgeClass, formatCardNumberInput, formatCardExpiryInput, ...`
-- `src/frontend/js/store-views.mjs` (1082L, ~11391t) | exports: `openCheckoutModal, renderAccountView, renderMyOrdersView, renderOrderDetailView, renderAdminStoreOrdersView`
+- `src/frontend/js/store-views.mjs` (1097L, ~11598t) | exports: `openCheckoutModal, renderAccountView, renderMyOrdersView, renderOrderDetailView, renderAdminStoreOrdersView`
 - `src/frontend/js/today-view.mjs` (157L, ~1416t) | exports: `buildTodayHtml, renderTodayView`
+- `src/frontend/js/whatsapp-links.mjs` (118L, ~1219t) | exports: `normalizeBrPhoneForWa, buildWaLink, mensagemConfirmacaoPedido, mensagemPedidoPronto, mensagemCobranca, mensagemCatalogo, mensagemSaudacao, renderWaButton, ...`
 - `src/frontend/manifest.json` (27L, ~193t)
 
 ## 2. Migrations SQL (`database/migrations/`)
@@ -45,7 +46,7 @@ Gerado automaticamente por `npm run ai:map` (`scripts/codebase-map.mjs`). Leia e
 - `tests/agents.test.mjs` (91L, ~1057t)
 - `tests/backend.test.mjs` (1241L, ~14224t)
 - `tests/dba.test.mjs` (395L, ~3748t)
-- `tests/frontend.test.mjs` (407L, ~3885t)
+- `tests/frontend.test.mjs` (511L, ~4920t)
 - `tests/security.test.mjs` (880L, ~9271t)
 - `scripts/agent-audit.mjs` (214L, ~1807t)
 - `scripts/codebase-map.mjs` (117L, ~1131t)

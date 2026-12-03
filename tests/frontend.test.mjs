@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,6 +14,17 @@ import {
   formatPercent,
   slugifyCatalog,
 } from '../src/frontend/js/formatters.mjs';
+
+import {
+  buildWaLink,
+  mensagemCatalogo,
+  mensagemCobranca,
+  mensagemConfirmacaoPedido,
+  mensagemPedidoPronto,
+  mensagemSaudacao,
+  normalizeBrPhoneForWa,
+  renderWaButton,
+} from '../src/frontend/js/whatsapp-links.mjs';
 
 import {
   renderClassificationBreakdownSvg,
@@ -557,6 +568,98 @@ test('[FRONTEND] Auditoria estrita ZERO EMOJIS em todos os arquivos de src/front
       `[ERRO] Emoji proibido detectado no arquivo: ${relative}`,
     );
   }
+});
+
+describe('[FRONTEND] Links WhatsApp', () => {
+  const pedido = {
+    order_number: 'DL-0042',
+    customer_name: 'Maria da Silva',
+    total_amount: 123.45,
+    delivery_method: 'RETIRADA',
+  };
+
+  it('[OK] normaliza formatos validos de telefone brasileiro', () => {
+    assert.equal(normalizeBrPhoneForWa('(49) 99984-4071'), '5549999844071');
+    assert.equal(normalizeBrPhoneForWa('5549999844071'), '5549999844071');
+    assert.equal(normalizeBrPhoneForWa('49 9984-4071'), '5549999844071');
+    assert.equal(normalizeBrPhoneForWa('+55 (49) 3322-1100'), '554933221100');
+  });
+
+  it('[OK] rejeita telefones invalidos', () => {
+    for (const bad of ['', null, undefined, '123', '99984-4071', '(49) 89984-4071', 'abc', '(00) 99999-9999']) {
+      assert.equal(normalizeBrPhoneForWa(bad), null, `deveria ser invalido: ${bad}`);
+    }
+  });
+
+  it('[OK] buildWaLink codifica acentos, espacos e quebras de linha', () => {
+    const msg = 'Ola, Joao!\n\nPedido ação';
+    const link = buildWaLink('(49) 99984-4071', msg);
+    assert.equal(link, `https://wa.me/5549999844071?text=${encodeURIComponent(msg)}`);
+    assert.ok(link.includes('%0A%0A'));
+    assert.ok(link.includes('%C3%A7'));
+    assert.equal(buildWaLink('xx', 'Oi'), null);
+    assert.equal(buildWaLink('(49) 99984-4071', ''), 'https://wa.me/5549999844071');
+  });
+
+  it('[OK] templates contem numero do pedido, valor e assinatura', () => {
+    const valor = formatCurrency(123.45);
+    for (const msg of [
+      mensagemConfirmacaoPedido(pedido),
+      mensagemPedidoPronto(pedido),
+      mensagemCobranca(pedido),
+    ]) {
+      assert.ok(msg.includes('DL-0042'));
+      assert.ok(msg.includes('Doce Luz Velas'));
+      assert.ok(msg.includes('Maria'));
+    }
+    assert.ok(mensagemConfirmacaoPedido(pedido).includes(valor));
+    assert.ok(mensagemCobranca(pedido).includes(valor));
+  });
+
+  it('[OK] mensagem de pedido pronto difere entre RETIRADA e ENTREGA', () => {
+    const retirada = mensagemPedidoPronto(pedido);
+    const entrega = mensagemPedidoPronto({ ...pedido, delivery_method: 'ENTREGA' });
+    assert.notEqual(retirada, entrega);
+    assert.ok(/retirada/i.test(retirada));
+    assert.ok(/entrega/i.test(entrega));
+  });
+
+  it('[OK] mensagemCatalogo inclui titulo e url', () => {
+    const msg = mensagemCatalogo({ nomeCliente: 'Ana Souza', titulo: 'Natal 2026', url: 'https://x.test/#vitrine/natal' });
+    assert.ok(msg.includes('Natal 2026'));
+    assert.ok(msg.includes('https://x.test/#vitrine/natal'));
+    assert.ok(msg.includes('Ana'));
+  });
+
+  it('[OK] templates e botoes nao contem emojis', () => {
+    const textos = [
+      mensagemConfirmacaoPedido(pedido),
+      mensagemPedidoPronto(pedido),
+      mensagemPedidoPronto({ ...pedido, delivery_method: 'ENTREGA' }),
+      mensagemCobranca(pedido),
+      mensagemCatalogo({ nomeCliente: 'Ana', titulo: 'T', url: 'https://x.test' }),
+      mensagemSaudacao('Ana'),
+      renderWaButton({ phone: '49999844071', message: 'Oi' }),
+    ];
+    for (const t of textos) assert.equal(EMOJI_REGEX.test(t), false);
+  });
+
+  it('[OK] renderWaButton gera link seguro ou botao desabilitado', () => {
+    const ok = renderWaButton({ phone: '49999844071', message: 'Oi <b>' });
+    assert.ok(ok.includes('target="_blank"'));
+    assert.ok(ok.includes('rel="noopener noreferrer"'));
+    assert.ok(ok.includes('<svg'));
+    assert.ok(!ok.includes('<b>'));
+    const off = renderWaButton({ phone: '', message: 'Oi' });
+    assert.ok(off.includes('disabled'));
+    assert.ok(off.includes('title='));
+  });
+
+  it('[OK] modulo exporta as funcoes esperadas', () => {
+    for (const fn of [normalizeBrPhoneForWa, buildWaLink, mensagemConfirmacaoPedido, mensagemPedidoPronto, mensagemCobranca, mensagemCatalogo]) {
+      assert.equal(typeof fn, 'function');
+    }
+  });
 });
 
 test('[FRONTEND] Tela Hoje - view hoje registrada e modulo today-view.mjs exporta renderTodayView', () => {

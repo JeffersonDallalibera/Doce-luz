@@ -66,6 +66,14 @@ import {
 } from './storefront-view.mjs';
 import { prepareHighQualityUpload } from './image-upload.mjs';
 
+import {
+  WA_ICON_SVG,
+  mensagemCatalogo,
+  mensagemSaudacao,
+  normalizeBrPhoneForWa,
+  renderWaButton,
+} from './whatsapp-links.mjs';
+
 export const SUPPORTED_VIEWS = [
   'hoje',
   'painel',
@@ -2319,6 +2327,7 @@ function paintCustomersView() {
                   <div style="grid-column:span 2;"><strong>Cidade/UF:</strong> ${escapeHtml(loc || '-')}</div>
                 </div>
                 <div class="item-card-actions">
+                  ${renderWaButton({ phone: c.phone, message: mensagemSaudacao(c.name) })}
                   <button type="button" class="btn btn-secondary btn-sm" data-edit-cust="${escapeHtml(c.id)}">Editar</button>
                   <button type="button" class="btn btn-danger btn-sm" data-del-cust="${escapeHtml(c.id)}">Excluir</button>
                 </div>
@@ -2359,6 +2368,7 @@ function paintCustomersView() {
                     </td>
                     <td class="text-right">
                       <div class="table-actions">
+                        ${renderWaButton({ phone: c.phone, message: mensagemSaudacao(c.name) })}
                         <button type="button" class="btn btn-secondary btn-sm" data-edit-cust="${escapeHtml(c.id)}">Editar</button>
                         <button type="button" class="btn btn-danger btn-sm" data-del-cust="${escapeHtml(c.id)}">Excluir</button>
                       </div>
@@ -2774,6 +2784,11 @@ function paintCatalogsView() {
                   <button type="button" class="btn btn-secondary btn-sm" data-cat-images="${escapeHtml(cat.id)}">Imagens</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-export-cat-pdf="${escapeHtml(cat.id)}" data-export-cat-slug="${escapeHtml(cat.slug)}">Exportar PDF</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-copy-cat-link="${escapeHtml(cat.slug)}">Copiar Link</button>
+                  ${
+                    live
+                      ? `<button type="button" class="btn btn-outline btn-sm btn-wa" data-send-cat-wa="${escapeHtml(cat.id)}">${WA_ICON_SVG}<span>Enviar por WhatsApp</span></button>`
+                      : ''
+                  }
                   <button type="button" class="btn ${live ? 'btn-outline' : 'btn-primary'} btn-sm" data-toggle-cat="${escapeHtml(cat.id)}" data-toggle-cat-next="${live ? 'false' : 'true'}" data-toggle-cat-clear-validity="${expired ? 'true' : 'false'}" aria-label="${toggleLabel} catalogo ${escapeHtml(cat.title)}">${toggleLabel}</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-edit-cat="${escapeHtml(cat.id)}">Editar</button>
                   <button type="button" class="btn btn-danger btn-sm" data-del-cat="${escapeHtml(cat.id)}">Excluir</button>
@@ -2897,6 +2912,14 @@ function paintCatalogsView() {
     });
   });
 
+  qsa('[data-send-cat-wa]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-send-cat-wa');
+      const cat = state.catalogs.find((x) => String(x.id) === String(id));
+      if (cat) openCatalogWhatsAppModal(cat);
+    });
+  });
+
   qsa('[data-edit-cat]', main).forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-edit-cat');
@@ -2930,6 +2953,73 @@ function paintCatalogsView() {
         },
       });
     });
+  });
+}
+
+async function openCatalogWhatsAppModal(cat) {
+  let customers = Array.isArray(state.customers) ? state.customers : [];
+  if (customers.length === 0) {
+    try {
+      customers = unwrapList(await api.getCustomers(), ['customers']);
+      state.customers = customers;
+    } catch {
+      customers = [];
+    }
+  }
+  const withPhone = customers.filter((c) => c.is_active !== false && c.phone);
+  const url = `${window.location.origin}/#vitrine/${encodeURIComponent(cat.slug)}`;
+
+  const html = `
+    <div class="form-grid">
+      <div>
+        <label for="cat-wa-customer">Cliente</label>
+        <select id="cat-wa-customer">
+          <option value="">Digitar telefone manualmente</option>
+          ${withPhone
+            .map((c, i) => `<option value="${i}">${escapeHtml(c.name)} - ${escapeHtml(c.phone)}</option>`)
+            .join('')}
+        </select>
+      </div>
+      <div>
+        <label for="cat-wa-phone">Telefone (com DDD)</label>
+        <input type="tel" id="cat-wa-phone" inputmode="tel" placeholder="(49) 99999-9999" autocomplete="off">
+      </div>
+      <p id="cat-wa-hint" class="text-muted-sm" style="margin:0;"></p>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" data-close-modal>Fechar</button>
+        <span id="cat-wa-slot"></span>
+      </div>
+    </div>
+  `;
+
+  openModal(`Enviar catalogo - ${cat.title}`, html, (container) => {
+    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+    const select = qs('#cat-wa-customer', container);
+    const phoneInput = qs('#cat-wa-phone', container);
+    const slot = qs('#cat-wa-slot', container);
+    const hint = qs('#cat-wa-hint', container);
+
+    function refresh() {
+      const idx = select.value === '' ? -1 : Number(select.value);
+      const selected = idx >= 0 ? withPhone[idx] : null;
+      const message = mensagemCatalogo({ nomeCliente: selected?.name || '', titulo: cat.title, url });
+      slot.innerHTML = renderWaButton({
+        phone: phoneInput.value,
+        message,
+        label: 'Enviar por WhatsApp',
+        extraClass: 'btn-primary',
+      });
+      const ok = Boolean(normalizeBrPhoneForWa(phoneInput.value));
+      hint.textContent = ok ? '' : 'Informe um telefone valido com DDD para habilitar o envio.';
+    }
+
+    select.addEventListener('change', () => {
+      const idx = select.value === '' ? -1 : Number(select.value);
+      phoneInput.value = idx >= 0 ? withPhone[idx].phone || '' : '';
+      refresh();
+    });
+    phoneInput.addEventListener('input', refresh);
+    refresh();
   });
 }
 

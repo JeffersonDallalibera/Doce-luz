@@ -835,6 +835,49 @@ describe('[SECURITY] Recuperacao de senha, LGPD, status de pedido e webhook', ()
   });
 });
 
+describe('[SECURITY] Permissoes por perfil (permissions.mjs)', async () => {
+  const perms = await import('../src/backend/security/permissions.mjs');
+
+  test('[OK] rota administrativa desconhecida e fail-closed (somente ADMIN)', () => {
+    assert.equal(perms.canAccessRoute('ADMIN', 'GET', '/api/rota-inexistente'), true);
+    assert.equal(perms.canAccessRoute('MANAGER', 'GET', '/api/rota-inexistente'), false);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'POST', '/api/rota-inexistente'), false);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'DELETE', '/api/admin/qualquer-coisa'), false);
+  });
+
+  test('[OK] regras por perfil em rotas conhecidas', () => {
+    assert.equal(perms.canAccessRoute('OPERATOR', 'GET', '/api/dashboard'), false);
+    assert.equal(perms.canAccessRoute('MANAGER', 'GET', '/api/dashboard'), true);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'GET', '/api/products'), true);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'POST', '/api/products'), false);
+    assert.equal(perms.canAccessRoute('MANAGER', 'GET', '/api/admin-users'), false);
+    assert.equal(perms.canAccessRoute('ADMIN', 'GET', '/api/admin-users'), true);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'GET', '/api/auth/me'), true);
+  });
+
+  test('[OK] normalizeAdminRole aceita aliases e rejeita valores invalidos', () => {
+    assert.equal(perms.normalizeAdminRole('operador'), 'OPERATOR');
+    assert.equal(perms.normalizeAdminRole(' OPERADOR '), 'OPERATOR');
+    assert.equal(perms.normalizeAdminRole('gerente'), 'MANAGER');
+    assert.equal(perms.normalizeAdminRole('Administrador'), 'ADMIN');
+    assert.equal(perms.normalizeAdminRole('ADMIN'), 'ADMIN');
+    assert.equal(perms.normalizeAdminRole('ROOT'), null);
+    assert.equal(perms.normalizeAdminRole(''), null);
+    assert.equal(perms.normalizeAdminRole(undefined), null);
+    assert.equal(perms.normalizeAdminRole(42), null);
+  });
+
+  test('[OK] matriz de permissoes contem os 3 perfis e views por perfil', () => {
+    const matrix = perms.buildPermissionMatrix();
+    assert.deepEqual(matrix.roles.map((r) => r.role).sort(), ['ADMIN', 'MANAGER', 'OPERATOR']);
+    assert.ok(matrix.permissions.length > 0);
+    assert.ok(matrix.permissions.every((p) => p.roles.includes('ADMIN')));
+    assert.equal(perms.listRoleViews('OPERATOR').includes('usuarios'), false);
+    assert.equal(perms.listRoleViews('OPERATOR').includes('painel'), false);
+    assert.ok(perms.listRoleViews('ADMIN').includes('usuarios'));
+  });
+});
+
 import { validatePublicContactInput } from '../src/backend/security/validation.mjs';
 
 describe('[SECURITY] validatePublicContactInput', () => {

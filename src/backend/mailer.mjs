@@ -166,6 +166,7 @@ export function createMailer({
   /**
    * secretLink: link com credencial de uso unico (reset de senha). Nunca e gravado na fila
    * notification_outbox (legivel por GET /api/notifications); vai somente ao provedor de envio.
+   * Em MAIL_MODE=console (desenvolvimento, sem provedor) e impresso apenas no console do servidor.
    */
   async function send({ to, subject, body, eventType, orderId, secretLink = null, template = null }) {
     const storedBody = secretLink ? body.split(secretLink).join(REDACTED_LINK) : body;
@@ -177,6 +178,9 @@ export function createMailer({
       }
       if (mode === 'console') {
         logger.log(`[INFO] [MAIL:${eventType}] Para: ${to} | Assunto: ${subject}`);
+        if (secretLink) {
+          logger.log(`[INFO] [MAIL:${eventType}] Link (somente console de desenvolvimento): ${secretLink}`);
+        }
       }
       return record;
     } catch (err) {
@@ -276,6 +280,7 @@ export function createMailer({
         ].join('\n'),
         eventType: 'RECUPERACAO_SENHA',
         orderId: null,
+        secretLink: link,
         template: {
           id: 'doceluz-redefinicao-senha',
           variables: {

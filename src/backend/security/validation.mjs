@@ -1,3 +1,5 @@
+import { normalizeAdminRole } from './permissions.mjs';
+
 const SINGLE_LINE_CONTROL_CHARS = /[\x00-\x1F\x7F]/g;
 const MULTILINE_CONTROL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
 const DANGEROUS_SCRIPT_PATTERN = /<\s*\/?\s*script\b|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html/i;
@@ -1516,7 +1518,6 @@ export function validateWhatsAppSimulateInput(body) {
   return { ok: true, data: { phone, message, group_jid }, errors: [] };
 }
 
-const ADMIN_ROLES = new Set(['ADMIN', 'OPERADOR']);
 
 /**
  * Valida cadastro ou edicao de usuario administrador.
@@ -1561,14 +1562,15 @@ export function validateAdminUserInput(body, { partial = false } = {}) {
   }
 
   if (body.role !== undefined) {
-    const role = typeof body.role === 'string' ? sanitizeText(body.role, 24).toUpperCase() : '';
-    if (!ADMIN_ROLES.has(role)) {
-      errors.push("O campo 'role' deve ser ADMIN ou OPERADOR.");
+    const role = normalizeAdminRole(typeof body.role === 'string' ? sanitizeText(body.role, 24) : '');
+    if (!role) {
+      errors.push("O campo 'role' deve ser ADMIN, MANAGER ou OPERATOR.");
     } else {
       data.role = role;
     }
   } else if (!partial) {
-    data.role = 'ADMIN';
+    // Menor privilegio por padrao
+    data.role = 'OPERATOR';
   }
 
   if (body.is_active !== undefined) {

@@ -767,6 +767,12 @@ textarea:focus {
   color: var(--color-expense);
 }
 
+.alert-banner.alert-success {
+  background: var(--bg-income);
+  border-color: var(--border-income);
+  color: var(--color-income);
+}
+
 /* Tela de Login Admin */
 .auth-wrapper {
   max-width: 440px;

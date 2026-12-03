@@ -413,6 +413,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
           sale_price: product.sale_price,
           custom_price: ci.custom_price,
           final_price: finalPrice,
+          in_stock: Number(product.stock_qty || 0) > 0,
           featured: ci.featured,
           sort_order: ci.sort_order,
         });

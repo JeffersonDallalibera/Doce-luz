@@ -388,5 +388,32 @@ export function createMailer({
         });
       }
     },
+    async notifyContactInquiry(inquiry) {
+      const subjectLabels = {
+        DUVIDA: 'Duvida sobre produtos',
+        ENCOMENDA_EVENTO: 'Encomenda para evento / lembrancinhas',
+        ATACADO: 'Orcamento atacado / corporativo',
+        PEDIDO: 'Acompanhamento de pedido',
+        OUTRO: 'Contato pelo site',
+      };
+      const label = subjectLabels[inquiry.subject] || 'Contato pelo site';
+      await send({
+        to: notifyEmail,
+        subject: `[Doce Luz] Contato do site - ${label} - ${inquiry.name}`,
+        body: [
+          `[INFO] Novo contato recebido pela loja online Doce Luz`,
+          '',
+          `Assunto: ${label}`,
+          `Nome: ${inquiry.name}`,
+          `E-mail: ${inquiry.email}`,
+          `WhatsApp/Telefone: ${inquiry.phone || 'Nao informado'}`,
+          '',
+          'Mensagem:',
+          inquiry.message,
+        ].join('\n'),
+        eventType: 'CONTATO_SITE',
+        orderId: null,
+      });
+    },
   };
 }

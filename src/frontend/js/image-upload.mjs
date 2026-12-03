@@ -12,6 +12,29 @@ const SOFT_MAX_BYTES = 4.5 * 1024 * 1024;
 const LOW_RES_THRESHOLD_PX = 500;
 const ALLOWED_PASSTHROUGH_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
+/** Dimensoes de destino: maior lado limitado a 1600px, preservando proporcao. */
+export function computeTargetSize(width, height) {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  const maxDim = Math.max(w, h);
+  const scale = maxDim > MAX_EDGE_PX ? MAX_EDGE_PX / maxDim : 1;
+  return {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale)),
+  };
+}
+
+/** True quando a imagem ja esta em formato, dimensao e peso ideais (sem recompressao). */
+export function shouldKeepOriginal({ width, height, type, size }) {
+  const maxDim = Math.max(Number(width) || 0, Number(height) || 0);
+  return (
+    ALLOWED_PASSTHROUGH_TYPES.has(type) &&
+    maxDim > 0 &&
+    maxDim <= MAX_EDGE_PX &&
+    Number(size) <= SOFT_MAX_BYTES
+  );
+}
+
 function replaceExt(name, newExt) {
   const clean = String(name || 'produto').replace(/\.[^/.]+$/, '');
   return `${clean}.${newExt}`;
@@ -108,13 +131,8 @@ export async function prepareHighQualityUpload(file) {
     const maxDim = Math.max(origW, origH);
     const lowResWarning = maxDim > 0 && maxDim < LOW_RES_THRESHOLD_PX;
 
-    const alreadySupported = ALLOWED_PASSTHROUGH_TYPES.has(file.type);
-    const withinDimensions = maxDim > 0 && maxDim <= MAX_EDGE_PX;
-    const withinBytes = file.size <= SOFT_MAX_BYTES;
-
-    // Se ja estiver dentro da resolucao e tamanho ideais, evita recompressao destrutiva
-    // (exceto JPEG de camera que pode precisar de normalizacao EXIF apenas se for muito grande)
-    if (alreadySupported && withinDimensions && withinBytes && file.type !== 'image/jpeg') {
+    // Dentro da resolucao e do peso ideais: evita recompressao destrutiva
+    if (shouldKeepOriginal({ width: origW, height: origH, type: file.type, size: file.size })) {
       return {
         file,
         width: origW,
@@ -125,21 +143,7 @@ export async function prepareHighQualityUpload(file) {
       };
     }
 
-    const scale = maxDim > MAX_EDGE_PX ? MAX_EDGE_PX / maxDim : 1;
-    const targetW = Math.max(1, Math.round(origW * scale));
-    const targetH = Math.max(1, Math.round(origH * scale));
-
-    // Se for JPEG ja dentro de 1600px e < 4.5MB, ainda mantemos original se nao for grande demais
-    if (file.type === 'image/jpeg' && scale === 1 && file.size <= 2.5 * 1024 * 1024) {
-      return {
-        file,
-        width: origW,
-        height: origH,
-        wasOptimized: false,
-        lowResWarning,
-        summary: `${origW}x${origH}px original (${Math.round(file.size / 1024)} KB)`,
-      };
-    }
+    const { width: targetW, height: targetH } = computeTargetSize(origW, origH);
 
     const canvas = drawProgressiveHighQuality(bitmap, targetW, targetH);
 

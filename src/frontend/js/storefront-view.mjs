@@ -600,7 +600,7 @@ function paintStorefront(ctx) {
       : '';
 
   main.innerHTML = `
-    <div class="sf-store" style="--sf-accent: ${escapeHtml(cat.theme_accent)};">
+    <div class="sf-store" style="--sf-accent: ${escapeHtml(safeAccent(cat.theme_accent))};">
       <section class="sf-hero">
         <img src="/assets/brand/logo-doce-luz.png" alt="Doce Luz Velas Aromaticas" class="sf-hero-logo">
         <div class="sf-hero-copy">
@@ -1002,10 +1002,4 @@ export function renderContactView(ctx) {
       if (submitBtn) submitBtn.disabled = false;
     }
   });
-}
-
-/** Alias de contrato usado por app.mjs: repinta a loja a partir do estado atual. */
-export function paintStorefrontView(ctx) {
-  paintStorefront(ctx);
-  refreshCartUi(ctx);
 }

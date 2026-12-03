@@ -34,6 +34,9 @@ import {
   parseRouteHash,
 } from '../src/frontend/js/app.mjs';
 
+import * as storefront from '../src/frontend/js/storefront-view.mjs';
+import { computeTargetSize, shouldKeepOriginal } from '../src/frontend/js/image-upload.mjs';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const FRONTEND_DIR = path.resolve(__dirname, '../src/frontend');
@@ -365,6 +368,150 @@ test('[FRONTEND] styles.css e app.mjs - Design System Mobile-First, breakpoints 
   assert.match(css, /grayscale\(100%\)/);
   assert.match(imgJs, /prepareHighQualityUpload/);
   assert.equal(typeof api.sendPublicContact, 'function');
+});
+
+function collectSfClasses(source) {
+  const used = new Set();
+  for (const m of source.matchAll(/class="([^"]*)"/g)) {
+    const raw = m[1].replace(/\$\{[^}]*\}/g, ' ');
+    for (const token of raw.split(/\s+/)) {
+      if (/^sf-[a-z0-9-]+$/.test(token)) used.add(token);
+    }
+  }
+  for (const m of source.matchAll(/classList\.(?:add|remove|toggle)\(\s*'(sf-[a-z0-9-]+)'/g)) {
+    used.add(m[1]);
+  }
+  return used;
+}
+
+test('[FRONTEND] storefront-view.mjs - exports reais do modulo e ligacao com app.mjs', () => {
+  for (const name of [
+    'STORE_CHANNELS',
+    'SORT_OPTIONS',
+    'CONTACT_SUBJECTS',
+    'buildWhatsAppUrl',
+    'isInStock',
+    'discountPercent',
+    'filterStoreItems',
+    'countByCategory',
+    'buildCartWhatsAppMessage',
+    'updateCartBadge',
+    'mountStoreChrome',
+    'openCartDrawer',
+    'closeDrawer',
+    'renderStorefront',
+    'renderContactView',
+  ]) {
+    assert.ok(name in storefront, `Export ausente em storefront-view.mjs: ${name}`);
+  }
+  assert.equal('paintStorefrontView' in storefront, false, 'Alias legado paintStorefrontView removido');
+
+  const appJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/app.mjs'), 'utf8');
+  assert.match(appJs, /renderStorefront\(getStoreViewCtx\(\), slug\)/);
+  assert.match(appJs, /case 'contato':\s*renderContactView\(getStoreViewCtx\(\)\)/);
+  assert.match(appJs, /mountStoreChrome\(storeCtx\)/);
+  assert.match(appJs, /updateCartBadge\(storeCtx\)/);
+  assert.doesNotMatch(appJs, /paintVitrineContent|paintStorefrontView/);
+  for (const key of ['unwrapList', 'normalizePublicCatalogDetail', 'restoreCartForCatalog']) {
+    assert.match(appJs, new RegExp(`${key},\\n|${key},\\r\\n`), `ctx sem ${key}`);
+  }
+
+  assert.deepEqual(parseRouteHash('#contato'), { view: 'contato', slug: null, isPublic: true });
+});
+
+test('[FRONTEND] storefront-view.mjs - estoque, desconto, filtros e WhatsApp', () => {
+  assert.equal(storefront.isInStock({}), true);
+  assert.equal(storefront.isInStock({ in_stock: null }), true);
+  assert.equal(storefront.isInStock({ in_stock: false }), false);
+  assert.equal(storefront.isInStock({ in_stock: true }), true);
+
+  assert.equal(storefront.discountPercent({ sale_price: 100, custom_price: 80 }), 20);
+  assert.equal(storefront.discountPercent({ sale_price: 100, custom_price: null }), 0);
+  assert.equal(storefront.discountPercent({ sale_price: 100, custom_price: 120 }), 0);
+
+  const items = [
+    { product_id: 'a', name: 'Lavanda', category: 'Velas', description: '', final_price: 30, in_stock: false },
+    { product_id: 'b', name: 'Baunilha', category: 'Velas', description: '', final_price: 20, in_stock: true },
+    { product_id: 'c', name: 'Difusor', category: 'Aromas', description: 'Home spray', final_price: 50, in_stock: true, featured: true },
+  ];
+  assert.deepEqual(
+    storefront.filterStoreItems(items, { onlyStock: true }).map((i) => i.product_id),
+    ['c', 'b'],
+  );
+  assert.deepEqual(
+    storefront.filterStoreItems(items, { sort: 'menor-preco' }).map((i) => i.product_id),
+    ['b', 'a', 'c'],
+  );
+  assert.deepEqual(
+    storefront.filterStoreItems(items, { category: 'Aromas', search: 'spray' }).map((i) => i.product_id),
+    ['c'],
+  );
+  const { total, counts } = storefront.countByCategory(items, { onlyStock: true });
+  assert.equal(total, 2);
+  assert.equal(counts.get('Velas'), 1);
+
+  assert.match(storefront.buildWhatsAppUrl('Ola mundo'), /^https:\/\/wa\.me\/5549999844071\?text=Ola%20mundo$/);
+  assert.equal(storefront.buildWhatsAppUrl(''), storefront.STORE_CHANNELS.whatsappBase);
+});
+
+test('[FRONTEND] Loja publica - in_stock, grayscale, honeypot e zero handlers inline', () => {
+  const sfJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/storefront-view.mjs'), 'utf8');
+  const appJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/app.mjs'), 'utf8');
+  const css = fs.readFileSync(path.join(FRONTEND_DIR, 'css/styles.css'), 'utf8');
+
+  assert.match(sfJs, /in_stock/);
+  assert.match(sfJs, /is-out-of-stock/);
+  assert.match(sfJs, /SEM ESTOQUE/);
+  assert.match(css, /\.sf-card\.is-out-of-stock[^{]*\{[^}]*grayscale\(100%\)/);
+  assert.match(css, /\.sf-stock-badge\s*\{/);
+
+  assert.match(sfJs, /name="website"/);
+  assert.match(sfJs, /tabindex="-1"/);
+  assert.match(sfJs, /api\.sendPublicContact\(payload\)/);
+  assert.match(sfJs, /website: String\(data\.get\('website'\)/);
+  assert.match(css, /\.sf-hp\s*\{/);
+
+  assert.match(appJs, /in_stock/, 'normalizePublicCatalogDetail deve preservar in_stock');
+
+  for (const [name, src] of [['storefront-view.mjs', sfJs], ['app.mjs', appJs]]) {
+    assert.doesNotMatch(src, /\son(?:click|submit|change|input|load|error|keydown)\s*=/i, `Handler inline em ${name}`);
+    assert.doesNotMatch(src, /javascript:/i, `javascript: URL em ${name}`);
+  }
+
+  // Grade 1/2/3/4 colunas e drawer lateral
+  assert.match(css, /@media\s*\(\s*min-width:\s*520px\s*\)[\s\S]*?\.sf-grid\s*\{[^}]*repeat\(2/);
+  assert.match(css, /@media\s*\(\s*min-width:\s*900px\s*\)[\s\S]*?\.sf-grid\s*\{[^}]*repeat\(3/);
+  assert.match(css, /@media\s*\(\s*min-width:\s*1200px\s*\)[\s\S]*?\.sf-grid\s*\{[^}]*repeat\(4/);
+  assert.match(css, /\.sf-drawer\s*\{[^}]*position:\s*absolute[^}]*right:\s*0/);
+  assert.match(css, /\.mode-public\s+\.sf-wa-fab\s*\{/);
+});
+
+test('[FRONTEND] Toda classe sf-* usada no markup do modulo possui regra em styles.css', () => {
+  const sfJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/storefront-view.mjs'), 'utf8');
+  const css = fs.readFileSync(path.join(FRONTEND_DIR, 'css/styles.css'), 'utf8');
+
+  const used = collectSfClasses(sfJs);
+  assert.ok(used.size > 40, 'Markup da loja deve usar dezenas de classes sf-*');
+
+  const missing = [...used].filter((cls) => !new RegExp(`\\.${cls}(?![a-z0-9-])`).test(css));
+  assert.deepEqual(missing, [], `Classes sf-* sem regra CSS: ${missing.join(', ')}`);
+
+  // Regras orfas: seletores .sf-* no CSS que nenhum markup do modulo usa
+  const cssClasses = new Set([...css.matchAll(/\.(sf-[a-z0-9-]+)/g)].map((m) => m[1]));
+  const orphan = [...cssClasses].filter((cls) => !used.has(cls));
+  assert.deepEqual(orphan, [], `Regras .sf-* orfas: ${orphan.join(', ')}`);
+});
+
+test('[FRONTEND] image-upload.mjs - computeTargetSize e shouldKeepOriginal', () => {
+  assert.deepEqual(computeTargetSize(4000, 3000), { width: 1600, height: 1200 });
+  assert.deepEqual(computeTargetSize(800, 600), { width: 800, height: 600 });
+  assert.deepEqual(computeTargetSize(1000, 3200), { width: 500, height: 1600 });
+
+  const MB = 1024 * 1024;
+  assert.equal(shouldKeepOriginal({ width: 1600, height: 900, type: 'image/jpeg', size: 4 * MB }), true);
+  assert.equal(shouldKeepOriginal({ width: 1601, height: 900, type: 'image/jpeg', size: 4 * MB }), false);
+  assert.equal(shouldKeepOriginal({ width: 1600, height: 900, type: 'image/gif', size: 1 * MB }), false);
+  assert.equal(shouldKeepOriginal({ width: 1600, height: 900, type: 'image/jpeg', size: 4.6 * MB }), false);
 });
 
 test('[FRONTEND] Auditoria estrita ZERO EMOJIS em todos os arquivos de src/frontend/ e tests/frontend.test.mjs', () => {

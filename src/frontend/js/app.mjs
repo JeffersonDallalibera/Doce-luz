@@ -58,6 +58,12 @@ import {
   renderStockView,
   renderWhatsAppView,
 } from './ops-views.mjs';
+import {
+  openCartDrawer,
+  paintStorefrontView,
+  renderContactView,
+} from './storefront-view.mjs';
+import { prepareHighQualityUpload } from './image-upload.mjs';
 
 export const SUPPORTED_VIEWS = [
   'painel',
@@ -70,13 +76,14 @@ export const SUPPORTED_VIEWS = [
   'whatsapp',
   'usuarios',
   'vitrine',
+  'contato',
   'login',
   'conta',
   'meus-pedidos',
   'pedido',
 ];
 
-export const STORE_VIEWS = new Set(['vitrine', 'conta', 'meus-pedidos', 'pedido']);
+export const STORE_VIEWS = new Set(['vitrine', 'contato', 'conta', 'meus-pedidos', 'pedido']);
 
 const SECTION_TITLES = {
   painel: 'Painel Executivo',
@@ -88,7 +95,8 @@ const SECTION_TITLES = {
   estoque: 'Estoque Dinamico',
   whatsapp: 'WhatsApp Vendas',
   usuarios: 'Administradores',
-  vitrine: 'Vitrine Publica',
+  vitrine: 'Velas Aromaticas',
+  contato: 'Contato & Encomendas',
   login: 'Acesso Administrativo',
   conta: 'Minha Conta',
   'meus-pedidos': 'Meus Pedidos',
@@ -146,7 +154,7 @@ export function parseHashRoute(rawHash, isAuthenticated = false) {
   };
 }
 
-const PUBLIC_VIEWS = new Set(['vitrine', 'login', 'conta', 'meus-pedidos', 'pedido']);
+const PUBLIC_VIEWS = new Set(['vitrine', 'contato', 'login', 'conta', 'meus-pedidos', 'pedido']);
 
 /**
  * Variante normalizada de parseHashRoute: slug nulo quando ausente e flag isPublic.
@@ -357,6 +365,9 @@ function syncShellChrome() {
 
   const storeLink = qs('#topbar-store-link');
   const storeLinkLabel = qs('#topbar-store-link-label');
+  const storeNav = qs('#topbar-store-nav');
+  const cartBtn = qs('#topbar-cart-btn');
+  const cartBadge = qs('#topbar-cart-badge');
 
   const isAuth = Boolean(getToken());
   const view = state.currentView;
@@ -381,8 +392,29 @@ function syncShellChrome() {
     brandLink.setAttribute('href', isStoreView ? '#vitrine' : isAuth ? '#painel' : '#login');
   }
 
+  if (storeNav) {
+    storeNav.classList.toggle('hidden', !isStoreView);
+    qsa('[data-store-nav]', storeNav).forEach((link) => {
+      const target = link.getAttribute('data-store-nav');
+      link.classList.toggle('active', target === view);
+    });
+  }
+
   if (vitrineLink) {
-    vitrineLink.classList.toggle('hidden', view === 'vitrine');
+    vitrineLink.classList.toggle('hidden', isStoreView || view === 'login');
+  }
+
+  if (cartBtn) {
+    cartBtn.classList.toggle('hidden', !isStoreView);
+    let totalItems = 0;
+    for (const q of state.vitrineCart.values()) {
+      const n = Number(q);
+      if (Number.isFinite(n) && n > 0) totalItems += n;
+    }
+    if (cartBadge) {
+      cartBadge.textContent = String(totalItems);
+      cartBadge.classList.toggle('hidden', totalItems <= 0);
+    }
   }
 
   if (storeLink) {
@@ -398,10 +430,10 @@ function syncShellChrome() {
   }
 
   if (adminLink) {
-    if (view === 'vitrine') {
+    if (isStoreView && isAuth) {
       adminLink.classList.remove('hidden');
-      adminLink.textContent = isAuth ? 'Voltar ao Painel' : 'Acesso Administrativo';
-      adminLink.setAttribute('href', isAuth ? '#painel' : '#login');
+      adminLink.textContent = 'Voltar ao Painel';
+      adminLink.setAttribute('href', '#painel');
     } else {
       adminLink.classList.add('hidden');
     }
@@ -2279,13 +2311,22 @@ function openProductModal(product = null) {
     imgFileInp?.addEventListener('change', async () => {
       const file = imgFileInp.files?.[0];
       if (!file) return;
-      if (imgStatus) imgStatus.textContent = '[INFO] Enviando imagem...';
+      if (imgStatus) imgStatus.textContent = '[INFO] Otimizando e enviando imagem em alta qualidade...';
       try {
-        const res = await api.uploadProductImage(file);
+        const prepared = await prepareHighQualityUpload(file);
+        const res = await api.uploadProductImage(prepared.file);
         if (imgUrlInp) imgUrlInp.value = res.image_url;
         syncImgPreview(res.image_url);
-        if (imgStatus) imgStatus.textContent = '[OK] Imagem enviada com sucesso.';
-        showToast('Imagem enviada!', 'success');
+        const warnNote = prepared.lowResWarning
+          ? ' [WARN] Resolucao baixa (<500px): prefira uma foto mais nitida.'
+          : '';
+        if (imgStatus) imgStatus.textContent = `[OK] ${prepared.summary}.${warnNote}`;
+        showToast(
+          prepared.lowResWarning
+            ? 'Imagem enviada (atencao: resolucao abaixo de 500px).'
+            : `Imagem enviada em alta qualidade (${prepared.width}x${prepared.height}px)!`,
+          prepared.lowResWarning ? 'info' : 'success',
+        );
       } catch (err) {
         if (imgStatus) imgStatus.textContent = `[ERRO] ${err.message}`;
         showToast(`Falha no upload: ${err.message}`, 'error');
@@ -2757,15 +2798,21 @@ function openCatalogImagesModal(catalog) {
         if (!file || !pid) return;
         const preview = qs(`[data-img-preview="${CSS.escape(pid)}"]`, container);
         try {
-          showToast('Enviando imagem...', 'info');
-          const up = await api.uploadProductImage(file);
+          showToast('Otimizando imagem em alta qualidade...', 'info');
+          const prepared = await prepareHighQualityUpload(file);
+          const up = await api.uploadProductImage(prepared.file);
           await api.updateProduct(pid, { image_url: up.image_url });
           const prod = state.products.find((p) => String(p.id) === pid);
           if (prod) prod.image_url = up.image_url;
           if (preview) {
             preview.innerHTML = `<img src="${escapeHtml(up.image_url)}" alt="Foto atualizada">`;
           }
-          showToast('Foto do produto atualizada no catalogo!', 'success');
+          showToast(
+            prepared.lowResWarning
+              ? 'Foto atualizada (atencao: resolucao abaixo de 500px).'
+              : `Foto atualizada em alta qualidade (${prepared.summary})!`,
+            'success',
+          );
         } catch (err) {
           showToast(`Falha ao atualizar foto: ${err.message}`, 'error');
         }
@@ -3103,14 +3150,20 @@ function openCatalogModal(catalog = null) {
         const file = fileInp.files?.[0];
         if (!file || !pid) return;
         try {
-          showToast('Enviando imagem do produto...', 'info');
-          const res = await api.uploadProductImage(file);
+          showToast('Otimizando imagem do produto em alta qualidade...', 'info');
+          const prepared = await prepareHighQualityUpload(file);
+          const res = await api.uploadProductImage(prepared.file);
           const urlInp = qs(`[data-cat-img-url="${CSS.escape(pid)}"]`, container);
           if (urlInp) urlInp.value = res.image_url;
           syncRowThumb(pid, res.image_url);
           const includeEl = qs(`[data-cat-include="${CSS.escape(pid)}"]`, container);
           if (includeEl && !includeEl.checked) includeEl.checked = true;
-          showToast('Imagem carregada! Clique em Salvar Catalogo para confirmar.', 'success');
+          showToast(
+            prepared.lowResWarning
+              ? 'Imagem carregada (resolucao baixa <500px). Clique em Salvar Catalogo.'
+              : `Imagem carregada (${prepared.summary})! Clique em Salvar Catalogo para confirmar.`,
+            'success',
+          );
         } catch (err) {
           showToast(`Falha no upload: ${err.message}`, 'error');
         }
@@ -3245,6 +3298,9 @@ async function handleRouteChange() {
     case 'vitrine':
       await renderVitrineView(parsed.slug);
       break;
+    case 'contato':
+      renderContactView(getStoreViewCtx());
+      break;
     case 'conta':
       await renderAccountView(getStoreViewCtx());
       break;
@@ -3332,6 +3388,19 @@ export async function initApp() {
 
   qs('#btn-sidebar-logout')?.addEventListener('click', handleLogout);
   qs('#btn-topbar-logout')?.addEventListener('click', handleLogout);
+  qs('#topbar-cart-btn')?.addEventListener('click', () => {
+    if (!state.vitrineActiveCatalog) {
+      navigateTo('#vitrine');
+      return;
+    }
+    openCartDrawer(getStoreViewCtx(), () => {
+      if (state.currentView === 'vitrine') {
+        paintStorefrontView(getStoreViewCtx());
+      } else {
+        syncShellChrome();
+      }
+    });
+  });
 
   onUnauthorized(() => {
     state.admin = null;

@@ -338,6 +338,11 @@ test('[FRONTEND] styles.css e app.mjs - Design System Mobile-First, breakpoints 
     slug: 'especial-pascoa',
     isPublic: true,
   });
+  assert.deepEqual(parseRouteHash('#contato'), {
+    view: 'contato',
+    slug: null,
+    isPublic: true,
+  });
   assert.deepEqual(parseRouteHash('#login'), {
     view: 'login',
     slug: null,
@@ -348,6 +353,18 @@ test('[FRONTEND] styles.css e app.mjs - Design System Mobile-First, breakpoints 
     slug: null,
     isPublic: false,
   });
+
+  // Valida presenca do e-commerce publico, escala de cinza sem estoque e pipeline de imagem
+  const sfJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/storefront-view.mjs'), 'utf8');
+  const imgJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/image-upload.mjs'), 'utf8');
+  assert.match(sfJs, /is-out-of-stock/);
+  assert.match(sfJs, /SEM ESTOQUE/);
+  assert.match(sfJs, /sf-quick/);
+  assert.match(sfJs, /openCartDrawer/);
+  assert.match(sfJs, /renderContactView/);
+  assert.match(css, /grayscale\(100%\)/);
+  assert.match(imgJs, /prepareHighQualityUpload/);
+  assert.equal(typeof api.sendPublicContact, 'function');
 });
 
 test('[FRONTEND] Auditoria estrita ZERO EMOJIS em todos os arquivos de src/frontend/ e tests/frontend.test.mjs', () => {

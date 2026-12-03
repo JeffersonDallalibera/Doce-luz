@@ -714,3 +714,14 @@ test('[FRONTEND] Catalogos: filtro e toggle Ativo/Inativo na tela de gestao', ()
   assert.ok(appJs.includes("'EXPIRADO'"), 'Badge EXPIRADO ausente');
   assert.ok(appJs.includes('data-toggle-cat-clear-validity'), 'Reativacao de catalogo vencido ausente');
 });
+
+test('[FRONTEND] Loja publica: botao de acesso administrativo visivel sem login', () => {
+  const html = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  assert.match(html, /id="topbar-admin-link"[^>]*aria-label="Acesso administrativo"/);
+  assert.match(html, /id="topbar-admin-link-label"/);
+  const appJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/app.mjs'), 'utf8');
+  assert.ok(/if \(isStoreView\) \{\s*adminLink\.classList\.remove\('hidden'\)/.test(appJs), 'Botao admin deve aparecer na loja mesmo sem login');
+  assert.ok(appJs.includes(": '#login'"), 'Sem login o botao admin leva a #login');
+  const css = fs.readFileSync(path.join(FRONTEND_DIR, 'css/styles.css'), 'utf8');
+  assert.ok(css.includes('.mode-public #topbar-admin-link,'), 'Botao admin precisa de alvo de toque 44px no mobile');
+});

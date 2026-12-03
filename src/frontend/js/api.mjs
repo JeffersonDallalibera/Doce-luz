@@ -264,6 +264,11 @@ export async function getDashboard({ from, to } = {}) {
   return request(`/api/dashboard${qs}`, { method: 'GET', auth: true });
 }
 
+export async function getToday(date) {
+  const qs = buildQueryString({ date });
+  return request(`/api/today${qs}`, { method: 'GET', auth: true });
+}
+
 /* --- Controle Financeiro (Entradas, Saidas, Faturamento, Custos) --- */
 
 export async function getFinancialEntries(filters = {}) {
@@ -497,6 +502,26 @@ export async function storeForgotPassword(email) {
   });
 }
 
+export async function adminForgotPassword(email) {
+  return request('/api/auth/forgot-password', {
+    method: 'POST',
+    body: { email },
+    auth: false,
+  });
+}
+
+export async function adminResetPassword(token, password) {
+  return request('/api/auth/reset-password', {
+    method: 'POST',
+    body: { token, password },
+    auth: false,
+  });
+}
+
+export async function getAdminPermissions() {
+  return request('/api/admin/permissions', { method: 'GET', auth: true });
+}
+
 export async function storeResetPassword({ token, password }) {
   const data = await request('/api/store/auth/reset-password', {
     method: 'POST',
@@ -653,6 +678,31 @@ export async function simulateWhatsAppMessage(payload) {
   return request('/api/whatsapp/simulate', { method: 'POST', body: payload, auth: true });
 }
 
+/* --- Administradores (Admin) --- */
+
+export async function getAdminUsers() {
+  return request('/api/admin-users', { method: 'GET', auth: true });
+}
+
+export async function createAdminUser(payload) {
+  return request('/api/admin-users', { method: 'POST', body: payload, auth: true });
+}
+
+export async function updateAdminUser(id, payload) {
+  return request(`/api/admin-users/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: payload,
+    auth: true,
+  });
+}
+
+export async function deleteAdminUser(id) {
+  return request(`/api/admin-users/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    auth: true,
+  });
+}
+
 /* --- Notificacoes (Admin) --- */
 
 export async function getNotifications(filters = {}) {
@@ -672,6 +722,7 @@ export const api = {
   logout,
   getMe,
   getDashboard,
+  getToday,
   getFinancialEntries,
   createFinancialEntry,
   updateFinancialEntry,
@@ -706,6 +757,9 @@ export const api = {
   createStoreOrder,
   payStoreOrder,
   storeForgotPassword,
+  adminForgotPassword,
+  adminResetPassword,
+  getAdminPermissions,
   storeResetPassword,
   storeExportData,
   storeDeleteAccount,
@@ -724,5 +778,9 @@ export const api = {
   deleteWhatsAppSeller,
   getWhatsAppMessages,
   simulateWhatsAppMessage,
+  getAdminUsers,
+  createAdminUser,
+  updateAdminUser,
+  deleteAdminUser,
   getNotifications,
 };

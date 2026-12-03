@@ -315,7 +315,7 @@ test('[FRONTEND] index.html e manifest.json - Mobile-First, CSP sem script inlin
   assert.match(html, /class="bottom-nav"/);
   assert.match(html, /class="sidebar"/);
   const bottomNavMatches = [...html.matchAll(/class="bottom-nav__item"/g)];
-  assert.equal(bottomNavMatches.length, 5, 'A .bottom-nav deve conter 5 itens ergonomicos');
+  assert.equal(bottomNavMatches.length, 6, 'A .bottom-nav deve conter 6 itens ergonomicos (Hoje + 5 secoes)');
 });
 
 test('[FRONTEND] styles.css e app.mjs - Design System Mobile-First, breakpoints e 7 views SPA', () => {
@@ -334,7 +334,7 @@ test('[FRONTEND] styles.css e app.mjs - Design System Mobile-First, breakpoints 
   assert.match(css, /font-size:\s*16px/);
   assert.match(css, /min-height:\s*(44|48|54)px/);
 
-  for (const requiredView of ['painel', 'financeiro', 'produtos', 'clientes', 'catalogos', 'pedidos-online', 'estoque', 'whatsapp', 'vitrine', 'login', 'conta', 'meus-pedidos', 'pedido']) {
+  for (const requiredView of ['painel', 'financeiro', 'produtos', 'clientes', 'catalogos', 'pedidos-online', 'estoque', 'whatsapp', 'usuarios', 'vitrine', 'login', 'conta', 'meus-pedidos', 'pedido']) {
     assert.ok(SUPPORTED_VIEWS.includes(requiredView), `View ausente em SUPPORTED_VIEWS: ${requiredView}`);
     assert.ok(appJs.includes(requiredView), `Referencia de view ausente em app.mjs: ${requiredView}`);
   }
@@ -359,6 +359,35 @@ test('[FRONTEND] styles.css e app.mjs - Design System Mobile-First, breakpoints 
     slug: null,
     isPublic: false,
   });
+});
+
+test('[FRONTEND] Acesso por perfil, recuperacao de senha admin e aba Perfis e Permissoes', () => {
+  const appJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/app.mjs'), 'utf8');
+  const apiJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/api.mjs'), 'utf8');
+  const opsJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/ops-views.mjs'), 'utf8');
+
+  assert.ok(SUPPORTED_VIEWS.includes('redefinir-senha'));
+  assert.equal(parseRouteHash('#redefinir-senha?token=abc').view, 'redefinir-senha');
+  assert.equal(parseRouteHash('#redefinir-senha?token=abc').isPublic, true);
+  assert.match(appJs, /parseResetTokenFromHash/);
+  assert.match(appJs, /case 'redefinir-senha'/);
+  assert.match(appJs, /Esqueci minha senha/);
+
+  for (const fn of ['adminForgotPassword', 'adminResetPassword', 'getAdminPermissions']) {
+    assert.match(apiJs, new RegExp(`export async function ${fn}\\(`));
+  }
+  assert.match(apiJs, /\/api\/auth\/forgot-password/);
+  assert.match(apiJs, /\/api\/auth\/reset-password/);
+  assert.match(apiJs, /\/api\/admin\/permissions/);
+
+  assert.match(opsJs, /Perfis e Permissoes/);
+  assert.match(opsJs, /Administracao - Equipe e Acessos/);
+  assert.match(opsJs, /value="MANAGER"/);
+  assert.match(opsJs, /value="OPERATOR"/);
+  assert.doesNotMatch(opsJs, /OPERADOR/);
+
+  assert.match(appJs, /getAllowedViews\(state\.admin\)/);
+  assert.match(appJs, /Seu perfil nao tem acesso a esta tela/);
 });
 
 test('[FRONTEND] Auditoria estrita ZERO EMOJIS em todos os arquivos de src/frontend/ e tests/frontend.test.mjs', () => {
@@ -467,4 +496,15 @@ describe('[FRONTEND] Links WhatsApp', () => {
       assert.equal(typeof fn, 'function');
     }
   });
+});
+
+test('[FRONTEND] Tela Hoje - view hoje registrada e modulo today-view.mjs exporta renderTodayView', () => {
+  assert.ok(SUPPORTED_VIEWS.includes('hoje'));
+  const file = path.join(FRONTEND_DIR, 'js/today-view.mjs');
+  assert.ok(fs.existsSync(file), 'today-view.mjs ausente');
+  const source = fs.readFileSync(file, 'utf8');
+  assert.match(source, /export\s+async\s+function\s+renderTodayView/);
+  assert.equal(/\p{Extended_Pictographic}/u.test(source), false, 'Emoji proibido em today-view.mjs');
+  const html = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  assert.match(html, /data-nav="hoje"/);
 });

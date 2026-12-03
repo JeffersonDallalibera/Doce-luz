@@ -54,9 +54,11 @@ import {
   renderOrderDetailView,
 } from './store-views.mjs';
 import {
+  renderAdminUsersView,
   renderStockView,
   renderWhatsAppView,
 } from './ops-views.mjs';
+import { renderTodayView } from './today-view.mjs';
 
 import {
   WA_ICON_SVG,
@@ -67,6 +69,7 @@ import {
 } from './whatsapp-links.mjs';
 
 export const SUPPORTED_VIEWS = [
+  'hoje',
   'painel',
   'financeiro',
   'produtos',
@@ -75,16 +78,19 @@ export const SUPPORTED_VIEWS = [
   'pedidos-online',
   'estoque',
   'whatsapp',
+  'usuarios',
   'vitrine',
   'login',
   'conta',
   'meus-pedidos',
   'pedido',
+  'redefinir-senha',
 ];
 
 export const STORE_VIEWS = new Set(['vitrine', 'conta', 'meus-pedidos', 'pedido']);
 
 const SECTION_TITLES = {
+  hoje: 'Hoje',
   painel: 'Painel Executivo',
   financeiro: 'Financeiro & Vendas',
   produtos: 'Produtos & Estoque',
@@ -93,6 +99,8 @@ const SECTION_TITLES = {
   'pedidos-online': 'Pedidos Online',
   estoque: 'Estoque Dinamico',
   whatsapp: 'WhatsApp Vendas',
+  usuarios: 'Administracao',
+  'redefinir-senha': 'Redefinir Senha',
   vitrine: 'Vitrine Publica',
   login: 'Acesso Administrativo',
   conta: 'Minha Conta',
@@ -116,7 +124,7 @@ export function parseHashRoute(rawHash, isAuthenticated = false) {
 
   if (!cleaned) {
     return {
-      view: isAuthenticated ? 'painel' : 'vitrine',
+      view: isAuthenticated ? 'hoje' : 'vitrine',
       slug: '',
     };
   }
@@ -146,12 +154,56 @@ export function parseHashRoute(rawHash, isAuthenticated = false) {
   }
 
   return {
-    view: isAuthenticated ? 'painel' : 'login',
+    view: isAuthenticated ? 'hoje' : 'login',
     slug: '',
   };
 }
 
-const PUBLIC_VIEWS = new Set(['vitrine', 'login', 'conta', 'meus-pedidos', 'pedido']);
+const PUBLIC_VIEWS = new Set([
+  'vitrine',
+  'login',
+  'conta',
+  'meus-pedidos',
+  'pedido',
+  'redefinir-senha',
+]);
+
+const ADMIN_VIEW_ORDER = [
+  'painel',
+  'financeiro',
+  'produtos',
+  'clientes',
+  'catalogos',
+  'pedidos-online',
+  'estoque',
+  'whatsapp',
+  'usuarios',
+];
+
+/**
+ * Views do painel permitidas ao perfil. Retorna null quando o perfil ainda nao
+ * foi carregado (sessao legada), situacao em que o backend segue como barreira.
+ */
+export function getAllowedViews(admin) {
+  if (!admin || !Array.isArray(admin.views)) return null;
+  return ADMIN_VIEW_ORDER.filter((v) => admin.views.includes(v));
+}
+
+export function getDefaultAdminView(admin) {
+  const allowed = getAllowedViews(admin);
+  if (allowed === null) return 'hoje';
+  return allowed[0] || 'hoje';
+}
+
+/**
+ * Extrai o token de redefinicao de #redefinir-senha?token=<64 hex>.
+ */
+export function parseResetTokenFromHash(rawHash) {
+  const idx = String(rawHash || '').indexOf('?');
+  if (idx < 0) return '';
+  const token = new URLSearchParams(String(rawHash).slice(idx + 1)).get('token') || '';
+  return /^[a-f0-9]{64}$/i.test(token) ? token : '';
+}
 
 /**
  * Variante normalizada de parseHashRoute: slug nulo quando ausente e flag isPublic.
@@ -371,7 +423,7 @@ function syncShellChrome() {
     appRoot.classList.remove('mode-admin', 'mode-public', 'mode-auth');
     if (isStoreView) {
       appRoot.classList.add('mode-public');
-    } else if (view === 'login' || !isAuth) {
+    } else if (view === 'login' || view === 'redefinir-senha' || !isAuth) {
       appRoot.classList.add('mode-auth');
     } else {
       appRoot.classList.add('mode-admin');
@@ -383,7 +435,10 @@ function syncShellChrome() {
   }
 
   if (brandLink) {
-    brandLink.setAttribute('href', isStoreView ? '#vitrine' : isAuth ? '#painel' : '#login');
+    brandLink.setAttribute(
+      'href',
+      isStoreView ? '#vitrine' : isAuth ? `#${getDefaultAdminView(state.admin)}` : '#login',
+    );
   }
 
   if (vitrineLink) {
@@ -406,7 +461,7 @@ function syncShellChrome() {
     if (view === 'vitrine') {
       adminLink.classList.remove('hidden');
       adminLink.textContent = isAuth ? 'Voltar ao Painel' : 'Acesso Administrativo';
-      adminLink.setAttribute('href', isAuth ? '#painel' : '#login');
+      adminLink.setAttribute('href', isAuth ? `#${getDefaultAdminView(state.admin)}` : '#login');
     } else {
       adminLink.classList.add('hidden');
     }
@@ -418,11 +473,16 @@ function syncShellChrome() {
 
   if (state.admin) {
     if (userNameEl) userNameEl.textContent = state.admin.name || 'Administrador';
-    if (userEmailEl) userEmailEl.textContent = state.admin.email || '';
+    if (userEmailEl) {
+      const roleLabel = state.admin.role_label ? `${state.admin.role_label} | ` : '';
+      userEmailEl.textContent = `${roleLabel}${state.admin.email || ''}`;
+    }
   }
 
+  const allowedViews = getAllowedViews(state.admin);
   qsa('[data-nav]').forEach((el) => {
     const target = el.getAttribute('data-nav');
+    el.classList.toggle('hidden', allowedViews !== null && !allowedViews.includes(target));
     el.classList.toggle('active', target === view);
     if (target === view) {
       el.setAttribute('aria-current', 'page');
@@ -879,7 +939,7 @@ function renderLoginView() {
         <form id="login-form" class="form-grid" novalidate>
           <div>
             <label for="login-email">E-mail Administrativo</label>
-            <input type="email" id="login-email" name="email" autocomplete="username" required placeholder="admin@doceluz.com.br">
+            <input type="email" id="login-email" name="email" autocomplete="username" required placeholder="seuemail@doceluzvelas.com.br">
           </div>
           <div>
             <label for="login-password">Senha</label>
@@ -888,16 +948,22 @@ function renderLoginView() {
           <button type="submit" id="btn-login-submit" class="btn btn-primary btn-block">
             Entrar no Painel
           </button>
+          <button type="button" id="btn-admin-forgot-toggle" class="btn btn-outline btn-block" aria-expanded="false" aria-controls="admin-forgot-form">
+            Esqueci minha senha
+          </button>
         </form>
 
-        <div class="credential-hint">
-          <div style="font-weight:700;margin-bottom:0.25rem;">[INFO] Credenciais padrao de homologacao:</div>
-          <div>E-mail: <code>admin@doceluz.com.br</code></div>
-          <div>Senha: <code>DoceLuz@2026!Admin</code></div>
-          <button type="button" id="btn-fill-demo" class="btn btn-secondary btn-sm btn-block" style="margin-top:0.6rem;">
-            Preencher Credenciais de Homologacao
-          </button>
-        </div>
+        <form id="admin-forgot-form" class="form-grid hidden" style="margin-top:1rem;" novalidate>
+          <p style="margin:0;font-size:0.88rem;color:var(--text-secondary);">
+            Informe o e-mail administrativo para receber o link de redefinicao de senha.
+          </p>
+          <div id="admin-forgot-message" class="alert-banner hidden" role="status"></div>
+          <div>
+            <label for="admin-forgot-email">E-mail Administrativo</label>
+            <input type="email" id="admin-forgot-email" name="email" autocomplete="email" required placeholder="seuemail@doceluzvelas.com.br">
+          </div>
+          <button type="submit" id="btn-admin-forgot-submit" class="btn btn-primary btn-block">Enviar link de redefinicao</button>
+        </form>
 
         <div style="margin-top:1.1rem;padding-top:1rem;border-top:1px solid var(--border-color);text-align:center;">
           <a href="#vitrine" class="btn btn-outline btn-block">
@@ -913,10 +979,47 @@ function renderLoginView() {
   const errorBanner = qs('#login-error-banner', main);
   const submitBtn = qs('#btn-login-submit', main);
 
-  qs('#btn-fill-demo', main)?.addEventListener('click', () => {
-    if (emailInput) emailInput.value = 'admin@doceluz.com.br';
-    if (passInput) passInput.value = 'DoceLuz@2026!Admin';
-    errorBanner?.classList.add('hidden');
+  const forgotForm = qs('#admin-forgot-form', main);
+  const forgotMsg = qs('#admin-forgot-message', main);
+  const forgotToggle = qs('#btn-admin-forgot-toggle', main);
+
+  forgotToggle?.addEventListener('click', () => {
+    const willShow = forgotForm?.classList.contains('hidden');
+    forgotForm?.classList.toggle('hidden', !willShow);
+    forgotToggle.setAttribute('aria-expanded', willShow ? 'true' : 'false');
+    if (willShow) {
+      const forgotEmail = qs('#admin-forgot-email', main);
+      if (forgotEmail && !forgotEmail.value) forgotEmail.value = emailInput?.value.trim() || '';
+      forgotEmail?.focus();
+    }
+  });
+
+  forgotForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = qs('#btn-admin-forgot-submit', main);
+    const email = qs('#admin-forgot-email', main)?.value.trim() || '';
+    if (!email) {
+      if (forgotMsg) {
+        forgotMsg.className = 'alert-banner alert-error';
+        forgotMsg.textContent = '[ALERTA] Informe o e-mail administrativo.';
+      }
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await api.adminForgotPassword(email);
+      if (forgotMsg) {
+        forgotMsg.className = 'alert-banner alert-success';
+        forgotMsg.textContent = `[OK] ${res?.message || 'Se o e-mail estiver cadastrado, enviaremos o link de redefinicao.'}`;
+      }
+    } catch (err) {
+      if (forgotMsg) {
+        forgotMsg.className = 'alert-banner alert-error';
+        forgotMsg.textContent = `[ERRO] ${err.message}`;
+      }
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   qs('#login-form', main)?.addEventListener('submit', async (e) => {
@@ -940,7 +1043,7 @@ function renderLoginView() {
       const res = await api.login({ email, password });
       state.admin = res?.admin || getStoredAdmin() || { name: 'Administrador', email };
       showToast(`Bem-vindo(a), ${state.admin.name}!`, 'success');
-      navigateTo('#painel');
+      navigateTo(`#${getDefaultAdminView(state.admin)}`);
     } catch (err) {
       const prefix = err.status === 429 ? '[ALERTA] Limite de tentativas atingido:' : '[ERRO]';
       if (errorBanner) {
@@ -949,6 +1052,86 @@ function renderLoginView() {
       }
       submitBtn.disabled = false;
       submitBtn.textContent = 'Entrar no Painel';
+    }
+  });
+}
+
+function renderResetPasswordView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  const token = parseResetTokenFromHash(window.location.hash);
+  if (token && window.history?.replaceState) {
+    // Remove o token da barra de endereco e do historico (replaceState nao dispara hashchange).
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#redefinir-senha`);
+  }
+
+  if (!token) {
+    main.innerHTML = `
+      <div class="auth-wrapper">
+        <div class="auth-card">
+          <h1 style="margin:0 0 0.75rem;font-size:1.25rem;">Redefinir Senha</h1>
+          <div class="alert-banner alert-error">[ERRO] Link de redefinicao invalido ou expirado.</div>
+          <a href="#login" class="btn btn-primary btn-block">Voltar ao login</a>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  main.innerHTML = `
+    <div class="auth-wrapper">
+      <div class="auth-card">
+        <h1 style="margin:0 0 0.35rem;font-size:1.25rem;">Redefinir Senha</h1>
+        <p style="margin:0 0 1rem;font-size:0.88rem;color:var(--text-muted);">Use no minimo 8 caracteres, com letras e numeros.</p>
+        <div id="reset-error-banner" class="alert-banner alert-error hidden"></div>
+        <form id="admin-reset-form" class="form-grid" novalidate>
+          <div>
+            <label for="reset-password">Nova senha</label>
+            <input type="password" id="reset-password" autocomplete="new-password" minlength="8" required>
+          </div>
+          <div>
+            <label for="reset-password-confirm">Confirmar nova senha</label>
+            <input type="password" id="reset-password-confirm" autocomplete="new-password" minlength="8" required>
+          </div>
+          <button type="submit" id="btn-reset-submit" class="btn btn-primary btn-block">Salvar nova senha</button>
+          <a href="#login" class="btn btn-outline btn-block">Cancelar</a>
+        </form>
+      </div>
+    </div>
+  `;
+
+  const errorBanner = qs('#reset-error-banner', main);
+  const showError = (msg) => {
+    if (!errorBanner) return;
+    errorBanner.textContent = msg;
+    errorBanner.classList.remove('hidden');
+  };
+
+  qs('#admin-reset-form', main)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const password = qs('#reset-password', main)?.value || '';
+    const confirm = qs('#reset-password-confirm', main)?.value || '';
+    errorBanner?.classList.add('hidden');
+
+    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+      showError('[ALERTA] A senha deve ter no minimo 8 caracteres, com letras e numeros.');
+      return;
+    }
+    if (password !== confirm) {
+      showError('[ALERTA] A confirmacao nao confere com a nova senha.');
+      return;
+    }
+
+    const btn = qs('#btn-reset-submit', main);
+    btn.disabled = true;
+    try {
+      await api.adminResetPassword(token, password);
+      showToast('Senha redefinida com sucesso. Entre com a nova senha.', 'success');
+      navigateTo('#login');
+    } catch (err) {
+      showError(`[ERRO] ${err.message}`);
+      btn.disabled = false;
     }
   });
 }
@@ -3335,8 +3518,17 @@ async function handleRouteChange() {
   }
 
   if (parsed.view === 'login' && hasToken) {
-    navigateTo('#painel');
+    navigateTo(`#${getDefaultAdminView(state.admin)}`);
     return;
+  }
+
+  if (!PUBLIC_VIEWS.has(parsed.view) && hasToken) {
+    const allowedViews = getAllowedViews(state.admin);
+    if (allowedViews !== null && !allowedViews.includes(parsed.view)) {
+      showToast('[ALERTA] Seu perfil nao tem acesso a esta tela.', 'error');
+      navigateTo(`#${getDefaultAdminView(state.admin)}`);
+      return;
+    }
   }
 
   state.currentView = parsed.view;
@@ -3358,6 +3550,12 @@ async function handleRouteChange() {
       break;
     case 'login':
       renderLoginView();
+      break;
+    case 'hoje':
+      await renderTodayView(getStoreViewCtx());
+      break;
+    case 'redefinir-senha':
+      renderResetPasswordView();
       break;
     case 'painel':
       await renderDashboardView();
@@ -3382,6 +3580,9 @@ async function handleRouteChange() {
       break;
     case 'whatsapp':
       await renderWhatsAppView(getStoreViewCtx());
+      break;
+    case 'usuarios':
+      await renderAdminUsersView(getStoreViewCtx());
       break;
     default:
       await renderVitrineView('');

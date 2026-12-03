@@ -15,6 +15,15 @@ import {
 import { createWhatsAppService } from './whatsapp/service.mjs';
 import { signToken } from './security/crypto.mjs';
 import {
+  ROLE_LABELS,
+  buildPermissionMatrix,
+  canAccessRoute,
+  listRolePermissions,
+  listRoleViews,
+  normalizeAdminRole,
+  roleHasPermission,
+} from './security/permissions.mjs';
+import {
   applySecurityHeaders,
   createRateLimiter,
   requireAdminAuth,
@@ -45,6 +54,7 @@ import {
   validateStockMovementInput,
   validateWhatsAppSellerInput,
   validateWhatsAppSimulateInput,
+  validateAdminUserInput,
 } from './security/validation.mjs';
 import {
   verifyMercadoPagoSignature,
@@ -156,6 +166,7 @@ export function createApp({
   const customerAuthLimiter = createRateLimiter(loginRateLimit);
   const storeOrderLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 30 });
   const passwordResetLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 5 });
+  const passwordResetEmailLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 3 });
   const staticRoot = path.resolve(staticDir);
   const assetsRoot = path.resolve(assetsDir);
   const uploadsRoot = path.resolve(uploadsDir);
@@ -185,12 +196,57 @@ export function createApp({
   });
   const whatsappWebhookLimiter = createRateLimiter({ windowMs: 60 * 1000, maxRequests: 120 });
 
+  /**
+   * Autentica a equipe e aplica o controle de acesso por perfil (security/permissions.mjs).
+   * O perfil e o status vem SEMPRE do cadastro atual, nao do token: conta desativada,
+   * removida, rebaixada ou com senha trocada perde o acesso na hora.
+   */
   function requireAdmin(req) {
     const auth = requireAdminAuth(req, secret);
     if (!auth.authenticated) {
       throw new HttpError(auth.status, auth.error);
     }
-    return { admin: auth.admin, actor: { adminId: auth.admin.id, ipAddress: clientIp(req) } };
+    // Fail-closed: sem id ou sem iat nao ha como conferir a conta atual nem a revogacao.
+    if (!auth.admin.id || typeof auth.issuedAt !== 'number') {
+      throw new HttpError(401, 'Token de autenticacao invalido ou expirado.');
+    }
+    const fresh = resolvedStore.getAdminById(auth.admin.id);
+    if (!fresh || fresh.is_active === false) {
+      throw new HttpError(401, 'Conta administrativa nao encontrada ou desativada.');
+    }
+    // iat tem resolucao de segundos: token emitido no mesmo segundo da troca ainda vale.
+    const changedAt = fresh.password_changed_at ? Date.parse(fresh.password_changed_at) : NaN;
+    if (Number.isFinite(changedAt) && auth.issuedAt * 1000 + 999 < changedAt) {
+      throw new HttpError(401, 'Sessao encerrada apos troca de senha. Entre novamente.');
+    }
+    const admin = { id: fresh.id, name: fresh.name, email: fresh.email, role: fresh.role };
+    const role = normalizeAdminRole(admin.role);
+    if (!role) {
+      throw new HttpError(403, 'Perfil de acesso invalido. Fale com o administrador.');
+    }
+    let pathname = '/';
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
+      pathname = '/';
+    }
+    if (!canAccessRoute(role, req.method || 'GET', pathname)) {
+      throw new HttpError(403, 'Seu perfil de acesso nao permite esta operacao.');
+    }
+    return { admin: { ...admin, role }, actor: { adminId: admin.id, ipAddress: clientIp(req) } };
+  }
+
+  function describeAdminAccess(admin) {
+    const role = normalizeAdminRole(admin.role) || 'ADMIN';
+    return {
+      id: admin.id,
+      name: admin.name,
+      email: admin.email,
+      role,
+      role_label: ROLE_LABELS[role],
+      permissions: listRolePermissions(role),
+      views: listRoleViews(role),
+    };
   }
 
   function requireCustomer(req) {
@@ -277,7 +333,38 @@ export function createApp({
     const publicAdmin = { id: admin.id, name: admin.name, email: admin.email, role: admin.role };
     const token = signToken({ sub: admin.id, admin: publicAdmin }, secret, tokenTtlSeconds);
     res.setHeader('Set-Cookie', buildAuthCookie(token, tokenTtlSeconds));
-    return { token, admin: publicAdmin, expiresIn: tokenTtlSeconds };
+    return { token, admin: describeAdminAccess(publicAdmin), expiresIn: tokenTtlSeconds };
+  });
+
+  /* Equipe - Recuperacao de senha por e-mail (resposta neutra para nao revelar contas) */
+  route('POST', '/api/auth/forgot-password', async ({ req, res }) => {
+    const ip = clientIp(req);
+    enforceRate(passwordResetLimiter, `admin-reset:${ip}`, res);
+    const data = assertValid(validatePasswordResetRequestInput(await readJsonBody(req, 4 * 1024)));
+    // Limite por e-mail (alem do por IP) contra inundacao da caixa da vitima; estouro e silencioso.
+    const perEmail = passwordResetEmailLimiter.check(`admin:${data.email}`);
+    const result = perEmail.allowed
+      ? resolvedStore.createAdminPasswordResetToken(data.email, { ipAddress: ip, ttlMinutes: 30 })
+      : null;
+    if (result) {
+      // Sem await: o tempo de resposta nao pode revelar se a conta existe.
+      resolvedMailer
+        .notifyAdminPasswordReset(result.admin, result.token, { ttlMinutes: 30 })
+        .catch((err) => console.error(`[ERRO] Falha ao enviar recuperacao de senha: ${err?.message || err}`));
+    }
+    return {
+      ok: true,
+      message: 'Se o e-mail pertencer a equipe, enviaremos um link para redefinir a senha.',
+    };
+  });
+
+  route('POST', '/api/auth/reset-password', async ({ req, res }) => {
+    const ip = clientIp(req);
+    enforceRate(passwordResetLimiter, `admin-reset-confirm:${ip}`, res);
+    const data = assertValid(validatePasswordResetConfirmInput(await readJsonBody(req, 4 * 1024)));
+    resolvedStore.resetAdminPasswordWithToken(data.token, data.password, { ipAddress: ip });
+    res.setHeader('Set-Cookie', buildLogoutCookie());
+    return { ok: true, message: 'Senha redefinida. Entre com a nova senha.' };
   });
 
   route('POST', '/api/auth/logout', ({ res }) => {
@@ -287,15 +374,12 @@ export function createApp({
 
   route('GET', '/api/auth/me', ({ req }) => {
     const { admin } = requireAdmin(req);
-    const fresh = admin.id ? resolvedStore.getAdminById(admin.id) : null;
-    if (admin.id && (!fresh || fresh.is_active === false)) {
-      throw new HttpError(401, 'Conta administrativa nao encontrada ou desativada.');
-    }
-    return {
-      admin: fresh
-        ? { id: fresh.id, name: fresh.name, email: fresh.email, role: fresh.role }
-        : admin,
-    };
+    return { admin: describeAdminAccess(admin) };
+  });
+
+  route('GET', '/api/admin/permissions', ({ req }) => {
+    requireAdmin(req);
+    return buildPermissionMatrix();
   });
 
   /* Vitrine Publica */
@@ -356,9 +440,13 @@ export function createApp({
     const ip = clientIp(req);
     enforceRate(passwordResetLimiter, `reset:${ip}`, res);
     const data = assertValid(validatePasswordResetRequestInput(await readJsonBody(req, 4 * 1024)));
-    const result = resolvedStore.createPasswordResetToken(data.email, { ipAddress: ip });
+    const perEmail = passwordResetEmailLimiter.check(`store:${data.email}`);
+    const result = perEmail.allowed ? resolvedStore.createPasswordResetToken(data.email, { ipAddress: ip }) : null;
     if (result) {
-      await resolvedMailer.notifyPasswordReset(result.session, result.token, { ttlMinutes: 60 });
+      // Sem await: o tempo de resposta nao pode revelar se a conta existe.
+      resolvedMailer
+        .notifyPasswordReset(result.session, result.token, { ttlMinutes: 60 })
+        .catch((err) => console.error(`[ERRO] Falha ao enviar recuperacao de senha: ${err?.message || err}`));
     }
     return {
       ok: true,
@@ -466,6 +554,21 @@ export function createApp({
   route('GET', '/api/dashboard', ({ req, query }) => {
     requireAdmin(req);
     return resolvedStore.getDashboard({ from: query.get('from'), to: query.get('to') });
+  });
+
+  route('GET', '/api/today', ({ req, query }) => {
+    const { admin } = requireAdmin(req);
+    const date = query.get('date');
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw new StoreError('Data invalida. Use o formato YYYY-MM-DD.', 400, 'INVALID_DATE');
+    }
+    const overview = resolvedStore.getTodayOverview({ today: date || undefined });
+    // Contas a pagar e a receber sao dados financeiros: so para perfis com financial.manage.
+    if (!roleHasPermission(admin.role, 'financial.manage')) {
+      const { contasVencendo, aReceber, ...rest } = overview;
+      return { ...rest, financeiroOculto: true };
+    }
+    return overview;
   });
 
   function crud(basePath, { list, get, create, update, remove, validate, listKey, entityKey, listFilters }) {
@@ -644,6 +747,17 @@ export function createApp({
   });
 
   /* Admin - Central WhatsApp (Vendedores, Historico, Config e Simulador) */
+  crud('/api/admin-users', {
+    list: s.listAdminUsers,
+    get: s.getAdminById,
+    create: s.createAdminUser,
+    update: s.updateAdminUser,
+    remove: s.deleteAdminUser,
+    validate: validateAdminUserInput,
+    listKey: 'admins',
+    entityKey: 'admin',
+  });
+
   crud('/api/whatsapp/sellers', {
     list: s.listWhatsAppSellers,
     get: s.getWhatsAppSellerById,

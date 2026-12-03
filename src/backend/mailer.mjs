@@ -153,8 +153,16 @@ export function createMailer({
   transport = null,
   logger = console,
 } = {}) {
-  async function send({ to, subject, body, eventType, orderId }) {
-    const record = store.enqueueNotification({ recipient: to, subject, body, eventType, orderId });
+  const REDACTED_LINK = '[link de uso unico omitido do registro por seguranca]';
+
+  /**
+   * secretLink: link com credencial de uso unico (reset de senha). Nunca e gravado na fila
+   * notification_outbox (legivel por GET /api/notifications); vai somente ao provedor de envio.
+   * Em MAIL_MODE=console (desenvolvimento, sem provedor) e impresso apenas no console do servidor.
+   */
+  async function send({ to, subject, body, eventType, orderId, secretLink = null }) {
+    const storedBody = secretLink ? body.split(secretLink).join(REDACTED_LINK) : body;
+    const record = store.enqueueNotification({ recipient: to, subject, body: storedBody, eventType, orderId });
     try {
       if (typeof transport === 'function') {
         await transport({ to, subject, text: body });
@@ -162,6 +170,9 @@ export function createMailer({
       }
       if (mode === 'console') {
         logger.log(`[INFO] [MAIL:${eventType}] Para: ${to} | Assunto: ${subject}`);
+        if (secretLink) {
+          logger.log(`[INFO] [MAIL:${eventType}] Link (somente console de desenvolvimento): ${secretLink}`);
+        }
       }
       return record;
     } catch (err) {
@@ -207,6 +218,27 @@ export function createMailer({
         ].join('\n'),
         eventType: 'RECUPERACAO_SENHA',
         orderId: null,
+        secretLink: link,
+      });
+    },
+    async notifyAdminPasswordReset(admin, token, { ttlMinutes = 30 } = {}) {
+      const link = `${publicBaseUrl || ''}/#redefinir-senha?token=${token}`;
+      await send({
+        to: admin.email,
+        subject: '[Doce Luz] Redefinicao de senha do painel administrativo',
+        body: [
+          `Ola, ${admin.name}!`,
+          '',
+          'Recebemos um pedido para redefinir a sua senha de acesso ao painel administrativo Doce Luz.',
+          `Use o link abaixo em ate ${ttlMinutes} minutos (uso unico):`,
+          link,
+          '',
+          'Ao concluir, todas as sessoes abertas com a senha antiga serao encerradas.',
+          'Se voce nao fez este pedido, ignore este e-mail e avise o administrador do sistema.',
+        ].join('\n'),
+        eventType: 'RECUPERACAO_SENHA_ADMIN',
+        orderId: null,
+        secretLink: link,
       });
     },
     async notifyOrderStatus(order, customer, status, note = null) {

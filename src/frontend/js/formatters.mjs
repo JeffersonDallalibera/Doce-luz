@@ -41,11 +41,11 @@ const CLASSIFICATION_LABELS = {
 
 const PAYMENT_METHOD_LABELS = {
   PIX: 'PIX',
-  CARTAO_CREDITO: 'Cartao de Credito',
-  CARTAO_DEBITO: 'Cartao de Debito',
+  CARTAO_CREDITO: 'Cartão de Crédito',
+  CARTAO_DEBITO: 'Cartão de Débito',
   DINHEIRO: 'Dinheiro',
   BOLETO: 'Boleto',
-  TRANSFERENCIA: 'Transferencia',
+  TRANSFERENCIA: 'Transferência',
 };
 
 function round2(num) {

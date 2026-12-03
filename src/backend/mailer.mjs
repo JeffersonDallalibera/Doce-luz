@@ -14,8 +14,8 @@ function money(value) {
 
 const PAYMENT_LABELS = {
   PIX: 'PIX',
-  CARTAO_CREDITO: 'Cartao de Credito',
-  CARTAO_DEBITO: 'Cartao de Debito',
+  CARTAO_CREDITO: 'Cartão de Crédito',
+  CARTAO_DEBITO: 'Cartão de Débito',
   BOLETO: 'Boleto',
 };
 
@@ -30,7 +30,7 @@ function formatItems(order) {
 
 export function buildNewOrderEmailForBusiness(order, customer, { publicBaseUrl } = {}) {
   const delivery =
-    order.delivery_method === 'ENTREGA' ? `Entrega em: ${order.delivery_address}` : 'Retirada no atelie';
+    order.delivery_method === 'ENTREGA' ? `Entrega em: ${order.delivery_address}` : 'Retirada no ateliê';
   const body = [
     `[INFO] Novo pedido recebido pela Loja Online: ${order.order_number}`,
     '',
@@ -46,7 +46,7 @@ export function buildNewOrderEmailForBusiness(order, customer, { publicBaseUrl }
     `Forma de pagamento: ${PAYMENT_LABELS[order.payment_method] || order.payment_method}`,
     `Status do pagamento: ${order.payment_status}`,
     delivery,
-    order.customer_notes ? `Observacoes do cliente: ${order.customer_notes}` : null,
+    order.customer_notes ? `Observações do cliente: ${order.customer_notes}` : null,
     '',
     publicBaseUrl ? `Painel: ${publicBaseUrl}/#financeiro` : null,
   ]
@@ -61,7 +61,7 @@ export function buildNewOrderEmailForBusiness(order, customer, { publicBaseUrl }
 
 export function buildOrderConfirmationEmailForCustomer(order, customer, { publicBaseUrl } = {}) {
   const body = [
-    `Ola, ${customer.name}!`,
+    `Olá, ${customer.name}!`,
     '',
     `Recebemos o seu pedido ${order.order_number}. Confira o resumo:`,
     '',
@@ -89,8 +89,8 @@ export function buildPaymentApprovedEmailForBusiness(order, payment) {
     body: [
       `[SUCESSO] Pagamento aprovado para o pedido ${order.order_number}.`,
       `Valor: ${money(payment.amount)}`,
-      `Metodo: ${PAYMENT_LABELS[payment.method] || payment.method}`,
-      `Referencia: ${payment.provider_ref} (${payment.provider})`,
+      `Método: ${PAYMENT_LABELS[payment.method] || payment.method}`,
+      `Referência: ${payment.provider_ref} (${payment.provider})`,
       '',
       'Itens para separar',
       formatItems(order),
@@ -198,7 +198,7 @@ export function createMailer({
       const deliveryInfo =
         order.delivery_method === 'ENTREGA'
           ? `Entrega em: ${order.delivery_address || '-'}`
-          : 'Retirada no atelie';
+          : 'Retirada no ateliê';
       await send({
         to: notifyEmail,
         ...business,
@@ -214,7 +214,7 @@ export function createMailer({
             ITEMS_TEXT: formatItems(order),
             TOTAL_AMOUNT: money(order.total_amount),
             DELIVERY_INFO: deliveryInfo,
-            NOTES: order.customer_notes || 'Sem observacoes',
+            NOTES: order.customer_notes || 'Sem observações',
             ADMIN_URL: `${base}/#pedidos-online`,
           },
         },
@@ -246,7 +246,7 @@ export function createMailer({
         await send({
           to: customer.email,
           subject: `[Doce Luz] Pagamento confirmado - ${order.order_number}`,
-          body: `Ola, ${customer.name}! O pagamento do pedido ${order.order_number} (${money(payment.amount)}) foi confirmado. Em breve entraremos em contato sobre a ${deliveryType}.`,
+          body: `Olá, ${customer.name}! O pagamento do pedido ${order.order_number} (${money(payment.amount)}) foi confirmado. Em breve entraremos em contato sobre a ${deliveryType}.`,
           eventType: 'PAGAMENTO_CONFIRMADO',
           orderId: order.id,
           template: {
@@ -268,15 +268,15 @@ export function createMailer({
       const fullLink = `${base}/#conta?reset=${token}`;
       await send({
         to: customer.email,
-        subject: '[Doce Luz] Redefinicao de senha',
+        subject: '[Doce Luz] Redefinição de senha',
         body: [
-          `Ola, ${customer.name}!`,
+          `Olá, ${customer.name}!`,
           '',
           'Recebemos um pedido para redefinir a senha da sua conta na Loja Doce Luz.',
-          `Use o link abaixo em ate ${ttlMinutes} minutos:`,
+          `Use o link abaixo em até ${ttlMinutes} minutos:`,
           link,
           '',
-          'Se voce nao fez este pedido, ignore este e-mail. Sua senha atual continua valida.',
+          'Se você não fez este pedido, ignore este e-mail. Sua senha atual continua válida.',
         ].join('\n'),
         eventType: 'RECUPERACAO_SENHA',
         orderId: null,
@@ -297,16 +297,16 @@ export function createMailer({
       const fullLink = `${base}/#redefinir-senha?token=${token}`;
       await send({
         to: admin.email,
-        subject: '[Doce Luz] Redefinicao de senha do painel administrativo',
+        subject: '[Doce Luz] Redefinição de senha do painel administrativo',
         body: [
-          `Ola, ${admin.name}!`,
+          `Olá, ${admin.name}!`,
           '',
           'Recebemos um pedido para redefinir a sua senha de acesso ao painel administrativo Doce Luz.',
-          `Use o link abaixo em ate ${ttlMinutes} minutos (uso unico):`,
+          `Use o link abaixo em até ${ttlMinutes} minutos (uso único):`,
           link,
           '',
-          'Ao concluir, todas as sessoes abertas com a senha antiga serao encerradas.',
-          'Se voce nao fez este pedido, ignore este e-mail e avise o administrador do sistema.',
+          'Ao concluir, todas as sessões abertas com a senha antiga serão encerradas.',
+          'Se você não fez este pedido, ignore este e-mail e avise o administrador do sistema.',
         ].join('\n'),
         eventType: 'RECUPERACAO_SENHA_ADMIN',
         orderId: null,
@@ -329,7 +329,7 @@ export function createMailer({
         to: customer.email,
         subject: `[Doce Luz] Pedido ${order.order_number}: ${statusLabel}`,
         body: [
-          `Ola, ${customer.name}!`,
+          `Olá, ${customer.name}!`,
           '',
           `O status do seu pedido ${order.order_number} foi atualizado para: ${statusLabel}.`,
           note ? `Mensagem da loja: ${note}` : null,
@@ -346,7 +346,7 @@ export function createMailer({
             CUSTOMER_NAME: customer.name || 'Cliente',
             ORDER_NUMBER: order.order_number,
             STATUS_LABEL: statusLabel,
-            STORE_NOTE: note || 'Seu pedido esta em andamento no atelie Doce Luz.',
+            STORE_NOTE: note || 'Seu pedido está em andamento no ateliê Doce Luz.',
             ORDER_URL: `${base}/#pedido/${order.id}`,
           },
         },
@@ -371,11 +371,11 @@ export function createMailer({
           to: customer.email,
           subject: `[Doce Luz] Pedido ${order.order_number} cancelado`,
           body: [
-            `Ola, ${customer.name}!`,
+            `Olá, ${customer.name}!`,
             '',
             `O pedido ${order.order_number} foi cancelado.`,
             reason ? `Motivo: ${reason}` : null,
-            'Se precisar, faca um novo pedido pela loja ou fale conosco.',
+            'Se precisar, faça um novo pedido pela loja ou fale conosco.',
           ]
             .filter((line) => line !== null)
             .join('\n'),
@@ -386,7 +386,7 @@ export function createMailer({
             variables: {
               CUSTOMER_NAME: customer.name || 'Cliente',
               ORDER_NUMBER: order.order_number,
-              REASON: reason || 'Cancelado conforme solicitacao.',
+              REASON: reason || 'Cancelado conforme solicitação.',
               STORE_URL: `${base}/#vitrine`,
             },
           },
@@ -395,9 +395,9 @@ export function createMailer({
     },
     async notifyContactInquiry(inquiry) {
       const subjectLabels = {
-        DUVIDA: 'Duvida sobre produtos',
+        DUVIDA: 'Dúvida sobre produtos',
         ENCOMENDA_EVENTO: 'Encomenda para evento / lembrancinhas',
-        ATACADO: 'Orcamento atacado / corporativo',
+        ATACADO: 'Orçamento atacado / corporativo',
         PEDIDO: 'Acompanhamento de pedido',
         OUTRO: 'Contato pelo site',
       };
@@ -411,7 +411,7 @@ export function createMailer({
           `Assunto: ${label}`,
           `Nome: ${inquiry.name}`,
           `E-mail: ${inquiry.email}`,
-          `WhatsApp/Telefone: ${inquiry.phone || 'Nao informado'}`,
+          `WhatsApp/Telefone: ${inquiry.phone || 'Não informado'}`,
           '',
           'Mensagem:',
           inquiry.message,

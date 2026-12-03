@@ -7,17 +7,17 @@
 
 export const BRAND = Object.freeze({
   name: 'Doce Luz',
-  tagline: 'Velas decorativas e aromaticas artesanais',
-  quote: 'Que a luz desta vela aqueca seu coracao, ilumine seus caminhos e traga paz aos seus dias.',
+  tagline: 'Velas decorativas e aromáticas artesanais',
+  quote: 'Que a luz desta vela aqueça seu coração, ilumine seus caminhos e traga paz aos seus dias.',
   instagram: '@doce_luzvelas',
-  whatsapp: '49 999844071',
+  whatsapp: '49 99984-4071',
   logoPath: '/assets/brand/logo-doce-luz.png',
   policies: [
-    'Cada vela e produzida artesanalmente com carinho, selecionando aromas e detalhes que transformam momentos simples em memorias inesqueciveis.',
-    'As velas podem ser personalizadas de acordo com a ocasiao: modelos e cores ficam abertos para se adequar ao seu objetivo.',
-    'Contamos com a opcao de cartoes personalizados para acompanhar a sua vela em momentos especiais. Consulte disponibilidade.',
-    'Para producao de velas em quantidade, solicitamos um tempo de producao. Consulte disponibilidade.',
-    'Pedidos acima de 10 unidades iguais tem valor especial.',
+    'Cada vela é produzida artesanalmente com carinho, selecionando aromas e detalhes que transformam momentos simples em memórias inesquecíveis.',
+    'As velas podem ser personalizadas de acordo com a ocasião: modelos e cores ficam abertos para se adequar ao seu objetivo.',
+    'Contamos com a opção de cartões personalizados para acompanhar a sua vela em momentos especiais. Consulte disponibilidade.',
+    'Para pedidos em grande quantidade, solicitamos prazo de produção. Consulte disponibilidade.',
+    'Pedidos acima de 10 unidades iguais têm valor especial.',
   ],
 });
 
@@ -55,7 +55,7 @@ function csvMoney(value) {
 }
 
 export function buildCatalogCsv(data) {
-  const header = ['Colecao', 'SKU', 'Produto', 'Descricao', 'Unidade', 'Preco Venda', 'Preco Catalogo', 'Custo', 'Estoque', 'Imagem'];
+  const header = ['Coleção', 'SKU', 'Produto', 'Descrição', 'Unidade', 'Preço Venda', 'Preço Catálogo', 'Custo', 'Estoque', 'Imagem'];
   const lines = [header.join(';')];
   for (const category of data.categories) {
     for (const item of category.items) {
@@ -88,7 +88,7 @@ const PLACEHOLDER_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="#B08D57" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2c1.5 2 2.5 3.5 2.5 5a2.5 2.5 0 0 1-5 0c0-1.5 1-3 2.5-5Z"/><rect x="7" y="11" width="10" height="11" rx="1.5"/></svg>';
 
 export function buildCatalogHtml(data, { baseUrl = '' } = {}) {
-  const title = data.catalog ? data.catalog.title : 'Catalogo Completo Doce Luz';
+  const title = data.catalog ? data.catalog.title : 'Catálogo Completo Doce Luz';
   const subtitle = data.catalog?.description || BRAND.tagline;
   const generated = formatDateTimeBR(data.generated_at);
 
@@ -172,7 +172,7 @@ export function buildCatalogHtml(data, { baseUrl = '' } = {}) {
       <p class="quote">"${escapeHtml(BRAND.quote)}"</p>
       <p class="quote" style="font-style:normal;font-size:10.5pt;">${escapeHtml(subtitle)}</p>
       <div class="contacts">Instagram ${escapeHtml(BRAND.instagram)} | WhatsApp ${escapeHtml(BRAND.whatsapp)}</div>
-      <div class="meta">${data.total_products} produto(s) | Precos atualizados em ${escapeHtml(generated)}</div>
+      <div class="meta">${data.total_products} ${data.total_products === 1 ? 'produto' : 'produtos'} | Preços atualizados em ${escapeHtml(generated)}</div>
     </section>
     ${sections || '<p class="meta">Nenhum produto ativo para exportar.</p>'}
     <section class="back">

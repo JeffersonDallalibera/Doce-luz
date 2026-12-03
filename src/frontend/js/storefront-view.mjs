@@ -23,13 +23,13 @@ export const STORE_CHANNELS = Object.freeze({
 
 export const SORT_OPTIONS = Object.freeze([
   { value: 'destaques', label: 'Destaques' },
-  { value: 'menor-preco', label: 'Menor preco' },
-  { value: 'maior-preco', label: 'Maior preco' },
+  { value: 'menor-preco', label: 'Menor preço' },
+  { value: 'maior-preco', label: 'Maior preço' },
   { value: 'nome', label: 'Nome A-Z' },
 ]);
 
 export const CONTACT_SUBJECTS = Object.freeze([
-  { value: 'DUVIDA', label: 'Duvida sobre produtos' },
+  { value: 'DUVIDA', label: 'Dúvida sobre produtos' },
   { value: 'ENCOMENDA_EVENTO', label: 'Encomenda para evento' },
   { value: 'ATACADO', label: 'Atacado / revenda' },
   { value: 'PEDIDO', label: 'Meu pedido' },
@@ -124,8 +124,8 @@ export function countByCategory(items, { search = '', onlyStock = false } = {}) 
 }
 
 export function buildCartWhatsAppMessage(catalog, summary) {
-  const lines = ['Ola! Gostaria de fazer um pedido na Doce Luz.'];
-  if (catalog?.title) lines.push(`Catalogo: ${catalog.title}`);
+  const lines = ['Olá! Gostaria de fazer um pedido na Doce Luz.'];
+  if (catalog?.title) lines.push(`Catálogo: ${catalog.title}`);
   lines.push('');
   for (const line of summary?.lines || []) {
     lines.push(
@@ -375,7 +375,7 @@ function renderDrawer(ctx) {
   if (summary.lines.length === 0) {
     body.innerHTML = `
       <div class="sf-drawer-empty">
-        <p><strong>Sua sacola esta vazia.</strong></p>
+        <p><strong>Sua sacola está vazia.</strong></p>
         <p>Escolha suas velas favoritas e adicione aqui.</p>
         <button type="button" class="btn btn-outline" data-sf-close>Continuar comprando</button>
       </div>
@@ -449,9 +449,9 @@ function startCheckout(ctx) {
 
 function renderTrustBar() {
   const pillars = [
-    ['hand', 'Producao Artesanal', 'Cada vela feita a mao, em pequenos lotes.'],
-    ['card', 'PIX e Cartao', 'Pague do jeito mais pratico para voce.'],
-    ['truck', 'Entrega ou Retirada', 'Receba em casa ou retire no atelie.'],
+    ['hand', 'Produção Artesanal', 'Cada vela feita à mão, em pequenos lotes.'],
+    ['card', 'PIX e Cartão', 'Pague do jeito mais prático para você.'],
+    ['truck', 'Entrega ou Retirada', 'Receba em casa ou retire no ateliê.'],
     ['chat', 'Atendimento Humano', 'Fale com a gente direto no WhatsApp.'],
   ];
   return `
@@ -475,10 +475,10 @@ function renderStoreFooter() {
     <footer class="sf-footer">
       <div class="sf-footer-grid">
         <div>
-          <strong class="sf-footer-brand">Doce Luz Velas Aromaticas</strong>
+          <strong class="sf-footer-brand">Doce Luz Velas Aromáticas</strong>
           <p>Velas artesanais feitas com carinho para iluminar seus momentos.</p>
         </div>
-        <nav aria-label="Links rapidos">
+        <nav aria-label="Links rápidos">
           <a href="#vitrine">Loja</a>
           <a href="#contato">Contato</a>
           <a href="#meus-pedidos">Meus Pedidos</a>
@@ -490,8 +490,8 @@ function renderStoreFooter() {
         </div>
       </div>
       <div class="sf-footer-bottom">
-        <span>Doce Luz Velas Aromaticas</span>
-        <a href="#login" class="sf-admin-link">Area Administrativa</a>
+        <span>Doce Luz Velas Aromáticas</span>
+        <a href="#login" class="sf-admin-link">Área Administrativa</a>
       </div>
     </footer>
   `;
@@ -527,10 +527,10 @@ export async function renderStorefront(ctx, slug) {
         <div class="sf-store">
           <section class="sf-hero">
             <div class="sf-hero-copy">
-              <h1 class="sf-hero-title">Doce Luz Velas Aromaticas</h1>
-              <p>Nossos catalogos estao sendo atualizados no momento. Volte em breve ou fale com a gente.</p>
+              <h1 class="sf-hero-title">Doce Luz Velas Aromáticas</h1>
+              <p>Nossos catálogos estão sendo atualizados no momento. Volte em breve ou fale com a gente.</p>
               <div class="sf-hero-cta">
-                <a class="btn btn-primary" href="${escapeHtml(buildWhatsAppUrl('Ola! Gostaria de conhecer as velas da Doce Luz.'))}" target="_blank" rel="noopener noreferrer">Falar no WhatsApp</a>
+                <a class="btn btn-primary" href="${escapeHtml(buildWhatsAppUrl('Olá! Gostaria de conhecer as velas da Doce Luz.'))}" target="_blank" rel="noopener noreferrer">Falar no WhatsApp</a>
                 <a class="btn btn-outline" href="#contato">Enviar mensagem</a>
               </div>
             </div>
@@ -562,10 +562,10 @@ export async function renderStorefront(ctx, slug) {
   } catch (err) {
     main.innerHTML = `
       <div class="alert-banner alert-error" role="alert">
-        [ERRO] Nao foi possivel carregar o catalogo solicitado: ${escapeHtml(err.message)}
+        [ERRO] Não foi possível carregar o catálogo solicitado: ${escapeHtml(err.message)}
       </div>
       <div class="sf-error-actions">
-        <a href="#vitrine" class="btn btn-secondary">Ver Todos os Catalogos</a>
+        <a href="#vitrine" class="btn btn-secondary">Ver Todos os Catálogos</a>
         <a href="#contato" class="btn btn-outline">Falar com a Doce Luz</a>
       </div>
     `;
@@ -581,7 +581,7 @@ function paintStorefront(ctx) {
   const collectionsHtml =
     state.vitrineCatalogs.length > 1
       ? `<section id="sf-collections" class="sf-section" aria-labelledby="sf-collections-title">
-          <h2 id="sf-collections-title" class="sf-section-title">Nossas Colecoes</h2>
+          <h2 id="sf-collections-title" class="sf-section-title">Nossas Coleções</h2>
           <div class="sf-collections">
             ${state.vitrineCatalogs
               .map((c) => {
@@ -590,8 +590,8 @@ function paintStorefront(ctx) {
                 return `
                 <a href="#vitrine/${encodeURIComponent(c.slug)}" class="sf-collection ${isActive ? 'is-active' : ''}" style="--sf-accent: ${escapeHtml(safeAccent(c.theme_accent))};"${isActive ? ' aria-current="true"' : ''}>
                   <strong>${escapeHtml(c.title)}</strong>
-                  ${count !== undefined && count !== null && count !== '' ? `<span>${escapeHtml(String(count))} produto(s)</span>` : ''}
-                  ${isActive ? '<span class="sf-collection-tag">Colecao atual</span>' : ''}
+                  ${count !== undefined && count !== null && count !== '' ? `<span>${escapeHtml(String(count))} ${Number(count) === 1 ? 'produto' : 'produtos'}</span>` : ''}
+                  ${isActive ? '<span class="sf-collection-tag">Coleção atual</span>' : ''}
                 </a>`;
               })
               .join('')}
@@ -602,16 +602,16 @@ function paintStorefront(ctx) {
   main.innerHTML = `
     <div class="sf-store" style="--sf-accent: ${escapeHtml(safeAccent(cat.theme_accent))};">
       <section class="sf-hero">
-        <img src="/assets/brand/logo-doce-luz.png" alt="Doce Luz Velas Aromaticas" class="sf-hero-logo">
+        <img src="/assets/brand/logo-doce-luz.png" alt="Doce Luz Velas Aromáticas" class="sf-hero-logo">
         <div class="sf-hero-copy">
-          <span class="sf-eyebrow">Velas aromaticas artesanais</span>
+          <span class="sf-eyebrow">Velas aromáticas artesanais</span>
           <h1 class="sf-hero-title">${escapeHtml(cat.title)}</h1>
           <p>${escapeHtml(cat.description)}</p>
-          ${cat.valid_until ? `<p class="sf-hero-valid">Valido ate ${escapeHtml(formatDateBR(cat.valid_until))}</p>` : ''}
+          ${cat.valid_until ? `<p class="sf-hero-valid">Válido até ${escapeHtml(formatDateBR(cat.valid_until))}</p>` : ''}
           <div class="sf-hero-cta">
             <button type="button" class="btn btn-primary" data-sf-scroll="sf-products">Explorar Produtos</button>
-            ${state.vitrineCatalogs.length > 1 ? '<button type="button" class="btn btn-outline" data-sf-scroll="sf-collections">Ver Catalogos</button>' : ''}
-            <a class="btn btn-outline" href="${escapeHtml(buildWhatsAppUrl('Ola! Gostaria de conhecer as velas da Doce Luz.'))}" target="_blank" rel="noopener noreferrer">Falar no WhatsApp</a>
+            ${state.vitrineCatalogs.length > 1 ? '<button type="button" class="btn btn-outline" data-sf-scroll="sf-collections">Ver Catálogos</button>' : ''}
+            <a class="btn btn-outline" href="${escapeHtml(buildWhatsAppUrl('Olá! Gostaria de conhecer as velas da Doce Luz.'))}" target="_blank" rel="noopener noreferrer">Falar no WhatsApp</a>
           </div>
         </div>
       </section>
@@ -682,7 +682,7 @@ function productCardHtml(item, qty) {
     ? `<img src="${escapeHtml(item.image_url)}" alt="${name}" loading="lazy">`
     : `<span class="sf-media-placeholder">${ICONS.hand}</span>`;
 
-  const waUrl = buildWhatsAppUrl(`Ola! Gostaria de encomendar a vela "${item.name}".`);
+  const waUrl = buildWhatsAppUrl(`Olá! Gostaria de encomendar a vela "${item.name}".`);
   let actionHtml;
   if (out) {
     actionHtml = `<a class="btn btn-outline btn-block" href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer">Encomendar no WhatsApp</a>`;
@@ -694,7 +694,7 @@ function productCardHtml(item, qty) {
         <button type="button" class="sf-step-btn" data-sf-inc="${id}" aria-label="Aumentar quantidade de ${name}">+</button>
       </div>`;
   } else {
-    actionHtml = `<button type="button" class="btn btn-primary btn-block" data-sf-add="${id}">Adicionar a Sacola</button>`;
+    actionHtml = `<button type="button" class="btn btn-primary btn-block" data-sf-add="${id}">Adicionar à Sacola</button>`;
   }
 
   return `
@@ -759,7 +759,7 @@ function paintResults(ctx) {
   });
 
   const countEl = qs('#sf-result-count');
-  if (countEl) countEl.textContent = `${items.length} produto(s)`;
+  if (countEl) countEl.textContent = `${items.length} ${items.length === 1 ? 'produto' : 'produtos'}`;
 
   grid.innerHTML =
     items.length === 0
@@ -776,7 +776,7 @@ function handleGridClick(ctx, ev) {
   const dec = target.closest('[data-sf-dec]');
   if (add) {
     addToCart(ctx, add.getAttribute('data-sf-add'), 1);
-    ctx.showToast('Adicionado a sacola.', 'success');
+    ctx.showToast('Adicionado à sacola.', 'success');
   } else if (inc) {
     addToCart(ctx, inc.getAttribute('data-sf-inc'), 1);
   } else if (dec) {
@@ -801,8 +801,8 @@ function openQuickView(ctx, item) {
   const name = escapeHtml(item.name);
   const waUrl = buildWhatsAppUrl(
     out
-      ? `Ola! Gostaria de encomendar a vela "${item.name}".`
-      : `Ola! Tenho uma duvida sobre a vela "${item.name}".`,
+      ? `Olá! Gostaria de encomendar a vela "${item.name}".`
+      : `Olá! Tenho uma dúvida sobre a vela "${item.name}".`,
   );
 
   const html = `
@@ -818,7 +818,7 @@ function openQuickView(ctx, item) {
           <span class="sf-price">${escapeHtml(formatCurrency(item.final_price))}</span>
           <span class="sf-unit">por ${escapeHtml(item.unit)}</span>
         </div>
-        <p class="sf-availability ${out ? 'is-out' : 'is-in'}">${out ? 'Sem estoque no momento. Encomende pelo WhatsApp.' : 'Disponivel em estoque'}</p>
+        <p class="sf-availability ${out ? 'is-out' : 'is-in'}">${out ? 'Sem estoque no momento. Encomende pelo WhatsApp.' : 'Disponível em estoque'}</p>
         ${item.description ? `<p class="sf-quick-desc">${escapeHtml(item.description)}</p>` : ''}
         ${
           out
@@ -832,11 +832,11 @@ function openQuickView(ctx, item) {
                 </div>
               </div>
               <div class="sf-quick-actions">
-                <button type="button" class="btn btn-primary" id="sf-q-add">Adicionar a Sacola</button>
+                <button type="button" class="btn btn-primary" id="sf-q-add">Adicionar à Sacola</button>
                 <button type="button" class="btn btn-secondary" id="sf-q-buy">Comprar Agora</button>
               </div>`
         }
-        <a class="btn btn-outline" href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer">${out ? 'Encomendar no WhatsApp' : 'Tirar duvida no WhatsApp'}</a>
+        <a class="btn btn-outline" href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer">${out ? 'Encomendar no WhatsApp' : 'Tirar dúvida no WhatsApp'}</a>
       </div>
     </div>
   `;
@@ -857,7 +857,7 @@ function openQuickView(ctx, item) {
     });
     container.querySelector('#sf-q-add')?.addEventListener('click', () => {
       addToCart(ctx, item.product_id, qty);
-      showToast('Adicionado a sacola.', 'success');
+      showToast('Adicionado à sacola.', 'success');
       closeModal();
     });
     container.querySelector('#sf-q-buy')?.addEventListener('click', () => {
@@ -873,11 +873,11 @@ function openQuickView(ctx, item) {
    ========================================================================== */
 
 const FAQ_ITEMS = [
-  ['Como faco um pedido?', 'Escolha as velas na loja, adicione a sacola e finalize a compra online. Se preferir, envie o pedido pelo WhatsApp.'],
-  ['Quais formas de pagamento?', 'Aceitamos PIX e cartao. Voce escolhe a opcao na hora de finalizar o pedido.'],
-  ['Como funciona a entrega?', 'Voce pode retirar no atelie ou receber em casa. Combinamos prazo e valor do frete pelo WhatsApp.'],
-  ['Fazem velas para eventos e lembrancinhas?', 'Sim. Casamentos, batizados e presentes corporativos: envie o formulario com a quantidade e a data desejada.'],
-  ['O produto esta sem estoque, e agora?', 'Voce pode encomendar pelo WhatsApp e avisamos o prazo de producao.'],
+  ['Como faço um pedido?', 'Escolha as velas na loja, adicione à sacola e finalize a compra online. Se preferir, envie o pedido pelo WhatsApp.'],
+  ['Quais formas de pagamento?', 'Aceitamos PIX e cartão. Você escolhe a opção na hora de finalizar o pedido.'],
+  ['Como funciona a entrega?', 'Você pode retirar no ateliê ou receber em casa. Combinamos prazo e valor do frete pelo WhatsApp.'],
+  ['Fazem velas para eventos e lembrancinhas?', 'Sim. Casamentos, batizados e presentes corporativos: envie o formulário com a quantidade e a data desejada.'],
+  ['O produto está sem estoque, e agora?', 'Você pode encomendar pelo WhatsApp e avisamos o prazo de produção.'],
 ];
 
 export function renderContactView(ctx) {
@@ -892,11 +892,11 @@ export function renderContactView(ctx) {
       <section class="sf-contact-head">
         <span class="sf-eyebrow">Contato</span>
         <h1 class="sf-hero-title">Fale com a Doce Luz</h1>
-        <p>Tire duvidas, peca um orcamento ou encomende velas para o seu evento.</p>
+        <p>Tire dúvidas, peça um orçamento ou encomende velas para o seu evento.</p>
       </section>
 
       <section class="sf-channels" aria-label="Canais de atendimento">
-        <a class="sf-channel" href="${escapeHtml(buildWhatsAppUrl('Ola! Vim pelo site da Doce Luz.'))}" target="_blank" rel="noopener noreferrer">
+        <a class="sf-channel" href="${escapeHtml(buildWhatsAppUrl('Olá! Vim pelo site da Doce Luz.'))}" target="_blank" rel="noopener noreferrer">
           <span class="sf-trust-icon">${ICONS.chat}</span>
           <div><strong>WhatsApp</strong><span>${escapeHtml(c.whatsappDisplay)}</span></div>
         </a>
@@ -946,7 +946,7 @@ export function renderContactView(ctx) {
         </section>
 
         <section class="sf-panel" aria-labelledby="sf-faq-title">
-          <h2 id="sf-faq-title" class="sf-section-title">Como comprar e duvidas frequentes</h2>
+          <h2 id="sf-faq-title" class="sf-section-title">Como comprar e dúvidas frequentes</h2>
           <div class="sf-faq">
             ${FAQ_ITEMS.map(
               ([q, a]) => `<details class="sf-faq-item"><summary>${escapeHtml(q)}</summary><p>${escapeHtml(a)}</p></details>`,
@@ -984,10 +984,10 @@ export function renderContactView(ctx) {
     if (!payload.phone) delete payload.phone;
 
     if (payload.name.length < 2) return showFeedback('error', 'Informe seu nome.');
-    if (!/^\S+@\S+\.\S+$/.test(payload.email)) return showFeedback('error', 'Informe um e-mail valido.');
+    if (!/^\S+@\S+\.\S+$/.test(payload.email)) return showFeedback('error', 'Informe um e-mail válido.');
     if (payload.message.length < 10) return showFeedback('error', 'Escreva uma mensagem com pelo menos 10 caracteres.');
     if (typeof api.sendPublicContact !== 'function') {
-      return showFeedback('error', 'Envio indisponivel no momento. Use o WhatsApp.');
+      return showFeedback('error', 'Envio indisponível no momento. Use o WhatsApp.');
     }
 
     if (submitBtn) submitBtn.disabled = true;
@@ -997,7 +997,7 @@ export function renderContactView(ctx) {
       showFeedback('success', res?.message || 'Mensagem enviada! Retornaremos em breve.');
       showToast('Mensagem enviada com sucesso.', 'success');
     } catch (err) {
-      showFeedback('error', err?.message || 'Nao foi possivel enviar sua mensagem.');
+      showFeedback('error', err?.message || 'Não foi possível enviar sua mensagem.');
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }

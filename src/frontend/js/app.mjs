@@ -1033,7 +1033,7 @@ function paintDashboard() {
       <article class="kpi-card">
         <span class="kpi-label">Ticket Medio &amp; Operacao</span>
         <strong class="kpi-value">${escapeHtml(formatCurrency(kpis.ticketMedio))}</strong>
-        <span class="kpi-meta">${escapeHtml(String(kpis.clientesAtivos ?? 0))} clientes ativos • ${escapeHtml(String(kpis.produtosEstoqueBaixo ?? estoqueBaixo.length))} alertas estoque</span>
+        <span class="kpi-meta">${escapeHtml(String(kpis.clientesAtivos ?? 0))} clientes ativos • ${escapeHtml(String(kpis.produtosEstoqueBaixo ?? estoqueBaixo.length))} alertas de estoque</span>
       </article>
     </section>
 
@@ -3331,7 +3331,7 @@ async function handleRouteChange() {
   if (!PUBLIC_VIEWS.has(parsed.view) && hasToken) {
     const allowedViews = getAllowedViews(state.admin);
     if (allowedViews !== null && !allowedViews.includes(parsed.view)) {
-      showToast('[ALERTA] Seu perfil nao tem acesso a esta tela.', 'error');
+      showToast('Seu perfil nao tem acesso a esta tela.', 'error');
       navigateTo(`#${getDefaultAdminView(state.admin)}`);
       return;
     }

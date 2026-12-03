@@ -1,7 +1,7 @@
 {
-  "name": "Doce Luz - Gestao Financeira e Catalogos",
+  "name": "Doce Luz - Velas Aromáticas e Catálogos",
   "short_name": "Doce Luz",
-  "description": "Sistema Web e Mobile-First para controle de faturamento, custos, entradas, saidas, clientes, produtos e vitrine publica de catalogos.",
+  "description": "Loja online Doce Luz: velas aromáticas artesanais, catálogos sazonais, encomendas personalizadas e acompanhamento de pedidos.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

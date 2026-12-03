@@ -17,8 +17,8 @@ const PAYMENT_STATUS_LABELS = {
 };
 
 const DELIVERY_LABELS = {
-  RETIRADA: 'Retirada no Atelie',
-  ENTREGA: 'Entrega no Endereco',
+  RETIRADA: 'Retirada no Ateliê',
+  ENTREGA: 'Entrega no Endereço',
 };
 
 export const STORE_PAYMENT_METHODS = ['PIX', 'CARTAO_CREDITO', 'CARTAO_DEBITO', 'BOLETO'];

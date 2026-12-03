@@ -59,7 +59,7 @@ export function openCheckoutModal(ctx, catalog) {
   const { state, qs, openModal, closeModal, showToast, navigateTo, persistCart } = ctx;
   const summary = computeCartSummary(catalog.items, state.vitrineCart);
   if (summary.count <= 0) {
-    showToast('Seu carrinho esta vazio. Adicione produtos antes de finalizar.', 'info');
+    showToast('Sua sacola está vazia. Adicione produtos antes de finalizar.', 'info');
     return;
   }
 
@@ -88,7 +88,7 @@ export function openCheckoutModal(ctx, catalog) {
 
       <div class="card" style="background:var(--bg-subtle);padding:0.85rem;">
         <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.45rem;">
-          Catalogo: <strong>${escapeHtml(catalog.title)}</strong>
+          Catálogo: <strong>${escapeHtml(catalog.title)}</strong>
         </div>
         <div class="checkout-lines">${linesHtml}</div>
         <div class="checkout-total-row">
@@ -117,17 +117,17 @@ export function openCheckoutModal(ctx, catalog) {
       </div>
 
       <div id="chk-address-wrap" class="hidden">
-        <label for="chk-address">Endereco completo para entrega</label>
-        <input type="text" id="chk-address" maxlength="255" value="${escapeHtml(defaultAddress)}" placeholder="Rua, numero, bairro, cidade - UF">
+        <label for="chk-address">Endereço completo para entrega</label>
+        <input type="text" id="chk-address" maxlength="255" value="${escapeHtml(defaultAddress)}" placeholder="Rua, número, bairro, cidade - UF">
       </div>
 
       <div>
-        <label for="chk-notes">Observacoes (cores, aromas, cartao personalizado)</label>
+        <label for="chk-notes">Observações (cores, aromas, cartão personalizado)</label>
         <textarea id="chk-notes" rows="2" maxlength="1000" placeholder="Ex: Velas na cor branca com aroma de lavanda..."></textarea>
       </div>
 
       <div class="form-actions">
-        <button type="button" class="btn btn-secondary" data-close-modal>Voltar ao Carrinho</button>
+        <button type="button" class="btn btn-secondary" data-close-modal>Voltar à Sacola</button>
         <button type="submit" id="btn-submit-checkout" class="btn btn-primary">Confirmar Pedido</button>
       </div>
     </form>
@@ -212,7 +212,7 @@ export async function renderAccountView(ctx) {
   function paint() {
     const noticeHtml = state.pendingCheckout
       ? `<div class="alert-banner" style="background:rgba(180,83,9,0.09);border-color:rgba(180,83,9,0.28);color:var(--text-primary);">
-          [INFO] Entre ou crie sua conta abaixo para concluir o pedido do seu carrinho.
+          [INFO] Entre ou crie sua conta abaixo para concluir o pedido da sua sacola.
          </div>`
       : '';
 
@@ -252,7 +252,7 @@ export async function renderAccountView(ctx) {
           </div>
         </div>
         <div>
-          <label for="st-reg-pass">Senha (minimo 8 caracteres com letras e numeros)</label>
+          <label for="st-reg-pass">Senha (mínimo 8 caracteres com letras e números)</label>
           <input type="password" id="st-reg-pass" required minlength="8" autocomplete="new-password" placeholder="Ex: DoceLuz2026">
         </div>
         <div class="form-row-2">
@@ -266,16 +266,16 @@ export async function renderAccountView(ctx) {
           </div>
         </div>
         <div>
-          <label for="st-reg-address">Endereco (opcional)</label>
-          <input type="text" id="st-reg-address" maxlength="255" placeholder="Rua, numero e bairro">
+          <label for="st-reg-address">Endereço (opcional)</label>
+          <input type="text" id="st-reg-address" maxlength="255" placeholder="Rua, número e bairro">
         </div>
         <label class="checkbox-row">
           <input type="checkbox" id="st-reg-terms" required>
-          <span>Li e aceito os Termos de Uso e a Politica de Privacidade (LGPD) da Doce Luz.</span>
+          <span>Li e aceito os Termos de Uso e a Política de Privacidade (LGPD) da Doce Luz.</span>
         </label>
         <label class="checkbox-row">
           <input type="checkbox" id="st-reg-marketing">
-          <span>Desejo receber novidades e colecoes sazonais por e-mail (opcional).</span>
+          <span>Desejo receber novidades e coleções sazonais por e-mail (opcional).</span>
         </label>
         <button type="submit" id="btn-store-register" class="btn btn-primary btn-block">Criar Conta e Continuar</button>
       </form>
@@ -286,13 +286,13 @@ export async function renderAccountView(ctx) {
         <div id="store-auth-error" class="alert-banner alert-error hidden"></div>
         <div id="store-auth-ok" class="alert-banner hidden" style="background:rgba(21,128,61,0.1);border-color:rgba(21,128,61,0.3);color:var(--color-income);"></div>
         <p style="margin:0;font-size:0.9rem;color:var(--text-secondary);">
-          Informe seu e-mail cadastrado para receber o link de redefinicao de senha.
+          Informe seu e-mail cadastrado para receber o link de redefinição de senha.
         </p>
         <div>
           <label for="st-forgot-email">E-mail</label>
           <input type="email" id="st-forgot-email" required placeholder="seuemail@exemplo.com">
         </div>
-        <button type="submit" id="btn-store-forgot" class="btn btn-primary btn-block">Enviar Link de Recuperacao</button>
+        <button type="submit" id="btn-store-forgot" class="btn btn-primary btn-block">Enviar Link de Recuperação</button>
       </form>
     `;
 
@@ -300,7 +300,7 @@ export async function renderAccountView(ctx) {
       <form id="store-reset-form" class="form-grid">
         <div id="store-auth-error" class="alert-banner alert-error hidden"></div>
         <p style="margin:0;font-size:0.9rem;color:var(--text-secondary);">
-          Defina uma nova senha forte (minimo 8 caracteres com letras e numeros).
+          Defina uma nova senha forte (mínimo 8 caracteres com letras e números).
         </p>
         <div>
           <label for="st-reset-pass">Nova senha</label>
@@ -318,7 +318,7 @@ export async function renderAccountView(ctx) {
             <p>Acesse sua conta ou cadastre-se para finalizar pedidos e acompanhar suas encomendas.</p>
           </div>
           <div class="page-actions">
-            <a href="#vitrine" class="btn btn-outline btn-sm">Voltar a Vitrine</a>
+            <a href="#vitrine" class="btn btn-outline btn-sm">Voltar à Vitrine</a>
           </div>
         </div>
 
@@ -328,7 +328,7 @@ export async function renderAccountView(ctx) {
           ${
             activeTab !== 'reset'
               ? `<div class="tab-bar" style="margin-bottom:1.1rem;">
-                  <button type="button" class="tab-chip ${activeTab === 'login' ? 'active' : ''}" data-auth-tab="login">Ja tenho conta</button>
+                  <button type="button" class="tab-chip ${activeTab === 'login' ? 'active' : ''}" data-auth-tab="login">Já tenho conta</button>
                   <button type="button" class="tab-chip ${activeTab === 'register' ? 'active' : ''}" data-auth-tab="register">Criar conta</button>
                   <button type="button" class="tab-chip ${activeTab === 'forgot' ? 'active' : ''}" data-auth-tab="forgot">Recuperar senha</button>
                 </div>`
@@ -508,8 +508,8 @@ export async function renderMyOrdersView(ctx) {
   const ordersHtml =
     state.storeOrders.length === 0
       ? `<div class="empty-state">
-          <p>Voce ainda nao realizou nenhum pedido na loja online.</p>
-          <a href="#vitrine" class="btn btn-primary" style="margin-top:0.75rem;">Explorar Catalogo</a>
+          <p>Você ainda não realizou nenhum pedido na loja online.</p>
+          <a href="#vitrine" class="btn btn-primary" style="margin-top:0.75rem;">Explorar Catálogo</a>
          </div>`
       : `<div class="orders-list">
           ${state.storeOrders
@@ -553,7 +553,7 @@ export async function renderMyOrdersView(ctx) {
         <p>Conta: ${escapeHtml(c.name || '')} (${escapeHtml(c.email || '')})</p>
       </div>
       <div class="page-actions">
-        <a href="#vitrine" class="btn btn-outline btn-sm">Voltar ao Catalogo</a>
+        <a href="#vitrine" class="btn btn-outline btn-sm">Voltar ao Catálogo</a>
         <button type="button" id="btn-store-logout" class="btn btn-secondary btn-sm">Sair</button>
       </div>
     </div>
@@ -563,7 +563,7 @@ export async function renderMyOrdersView(ctx) {
     <div class="card" style="margin-top:1.25rem;">
       <h2 style="margin:0 0 0.5rem;font-size:1rem;">Privacidade e Dados (LGPD)</h2>
       <p style="margin:0 0 0.85rem;font-size:0.86rem;color:var(--text-secondary);">
-        Voce pode baixar uma copia dos seus dados ou solicitar a exclusao definitiva da sua conta.
+        Você pode baixar uma cópia dos seus dados ou solicitar a exclusão definitiva da sua conta.
       </p>
       <div style="display:flex;gap:0.6rem;flex-wrap:wrap;">
         <button type="button" id="btn-lgpd-export" class="btn btn-secondary btn-sm">Exportar Meus Dados (JSON)</button>
@@ -576,7 +576,7 @@ export async function renderMyOrdersView(ctx) {
     api.storeLogout();
     state.customer = null;
     syncShellChrome();
-    showToast('Sessao encerrada.', 'info');
+    showToast('Sessão encerrada.', 'info');
     navigateTo('#vitrine');
   });
 
@@ -590,7 +590,7 @@ export async function renderMyOrdersView(ctx) {
       a.download = 'meus-dados-doceluz.json';
       a.click();
       URL.revokeObjectURL(url);
-      showToast('Copia dos seus dados baixada.', 'success');
+      showToast('Cópia dos seus dados baixada.', 'success');
     } catch (err) {
       showToast(`Erro ao exportar dados: ${err.message}`, 'error');
     }
@@ -601,7 +601,7 @@ export async function renderMyOrdersView(ctx) {
       <form id="modal-delete-account-form" class="form-grid">
         <div id="del-acc-error" class="alert-banner alert-error hidden"></div>
         <p style="margin:0;color:var(--text-secondary);font-size:0.9rem;">
-          Esta acao e irreversivel. Seus dados pessoais serao anonimizados conforme a LGPD.
+          Esta ação é irreversível. Seus dados pessoais serão anonimizados conforme a LGPD.
         </p>
         <div>
           <label for="del-acc-pass">Confirme sua senha</label>
@@ -633,7 +633,7 @@ export async function renderMyOrdersView(ctx) {
           state.customer = null;
           closeModal();
           syncShellChrome();
-          showToast('Conta excluida e dados anonimizados.', 'info');
+          showToast('Conta excluída e dados anonimizados.', 'info');
           navigateTo('#vitrine');
         } catch (err) {
           if (errBox) {
@@ -679,12 +679,12 @@ export function bindPixCopy(container, showToast) {
       } else {
         throw new Error('clipboard indisponivel');
       }
-      showToast('Codigo Pix copiado.', 'success');
+      showToast('Código Pix copiado.', 'success');
     } catch {
       field.focus();
       field.select();
       const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
-      showToast(ok ? 'Codigo Pix copiado.' : 'Selecione o codigo e copie manualmente.', ok ? 'success' : 'info');
+      showToast(ok ? 'Código Pix copiado.' : 'Selecione o código e copie manualmente.', ok ? 'success' : 'info');
     }
   });
 }
@@ -719,7 +719,7 @@ export async function renderOrderDetailView(ctx, orderId) {
   }
 
   if (!order) {
-    main.innerHTML = `<div class="alert-banner alert-error">[ERRO] Pedido nao encontrado.</div>`;
+    main.innerHTML = `<div class="alert-banner alert-error">[ERRO] Pedido não encontrado.</div>`;
     return;
   }
 
@@ -743,7 +743,7 @@ export async function renderOrderDetailView(ctx, orderId) {
       current.innerHTML = renderPixBlockHtml(pixData);
       bindPixCopy(current, showToast);
     } else {
-      current.innerHTML = `<p class="text-muted-sm">[AVISO] Nao foi possivel gerar o Pix: ${escapeHtml(pixError)}</p>`;
+      current.innerHTML = `<p class="text-muted-sm">[AVISO] Não foi possível gerar o Pix: ${escapeHtml(pixError)}</p>`;
     }
   }
 
@@ -783,15 +783,15 @@ export async function renderOrderDetailView(ctx, orderId) {
       const instructions = String(config.manualPaymentInstructions || '').trim();
       paymentSectionHtml = `
         <div class="card" style="margin-top:1rem;">
-          <h2 style="margin:0 0 0.6rem;font-size:1.08rem;">Aguardando confirmacao do pagamento</h2>
+          <h2 style="margin:0 0 0.6rem;font-size:1.08rem;">Aguardando confirmação do pagamento</h2>
           <p style="margin:0 0 0.6rem;font-size:0.92rem;color:var(--text-secondary);">
-            Seu pedido foi registrado e aguarda a confirmacao do pagamento pela loja.
+            Seu pedido foi registrado e aguarda a confirmação do pagamento pela loja.
             Prazo para pagamento: ${escapeHtml(expiryLabel)}.
           </p>
           ${
             instructions
               ? `<div class="card" style="background:var(--bg-subtle);padding:0.8rem;">
-                  <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.35rem;">Instrucoes de pagamento:</div>
+                  <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.35rem;">Instruções de pagamento:</div>
                   <div style="white-space:pre-line;word-break:break-word;font-size:0.92rem;">${escapeHtml(instructions)}</div>
                 </div>`
               : ''
@@ -820,27 +820,27 @@ export async function renderOrderDetailView(ctx, orderId) {
 
             ${
               config.paymentMode === 'mercadopago'
-                ? `<p style="margin:0;font-size:0.88rem;color:var(--text-secondary);">Voce sera redirecionado para o checkout seguro do Mercado Pago.</p>`
+                ? `<p style="margin:0;font-size:0.88rem;color:var(--text-secondary);">Você será redirecionado para o checkout seguro do Mercado Pago.</p>`
                 : selectedMethod === 'PIX' && config.pixEnabled
                   ? `<div id="order-pix-box" class="card" style="background:var(--bg-subtle);padding:0.8rem;"><p class="text-muted-sm">[INFO] Gerando Pix...</p></div>`
                 : selectedMethod === 'PIX'
                   ? `<div class="card" style="background:var(--bg-subtle);padding:0.8rem;">
-                      <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.35rem;">Codigo PIX Copia e Cola (ambiente de demonstracao):</div>
+                      <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.35rem;">Código PIX Copia e Cola (ambiente de demonstração):</div>
                       <code style="word-break:break-all;font-size:0.82rem;">${escapeHtml(pixCode)}</code>
                     </div>`
                   : selectedMethod === 'BOLETO'
                     ? `<div class="card" style="background:var(--bg-subtle);padding:0.8rem;">
-                        <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.35rem;">Linha digitavel (ambiente de demonstracao):</div>
+                        <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.35rem;">Linha digitável (ambiente de demonstração):</div>
                         <code style="word-break:break-all;font-size:0.82rem;">${escapeHtml(boletoLine)}</code>
                       </div>`
                     : isCard
                       ? `<div class="form-grid">
                           <div>
-                            <label for="card-holder">Nome impresso no cartao</label>
+                            <label for="card-holder">Nome impresso no cartão</label>
                             <input type="text" id="card-holder" required maxlength="80" placeholder="NOME COMPLETO">
                           </div>
                           <div>
-                            <label for="card-number">Numero do cartao</label>
+                            <label for="card-number">Número do cartão</label>
                             <input type="text" id="card-number" required inputmode="numeric" placeholder="0000 0000 0000 0000">
                           </div>
                           <div class="form-row-2">
@@ -866,7 +866,7 @@ export async function renderOrderDetailView(ctx, orderId) {
     } else if (order.status === 'PAGO') {
       paymentSectionHtml = `
         <div class="alert-banner" style="margin-top:1rem;background:rgba(21,128,61,0.1);border-color:rgba(21,128,61,0.3);color:var(--color-income);">
-          [OK] Pagamento aprovado! Acompanhe o andamento da producao e entrega abaixo.
+          [OK] Pagamento aprovado! Acompanhe o andamento da produção e entrega abaixo.
         </div>
       `;
     }
@@ -879,7 +879,7 @@ export async function renderOrderDetailView(ctx, orderId) {
         </div>
         <div class="page-actions">
           <a href="#meus-pedidos" class="btn btn-outline btn-sm">Meus Pedidos</a>
-          <a href="#vitrine" class="btn btn-secondary btn-sm">Catalogo</a>
+          <a href="#vitrine" class="btn btn-secondary btn-sm">Catálogo</a>
         </div>
       </div>
 
@@ -891,12 +891,12 @@ export async function renderOrderDetailView(ctx, orderId) {
         </div>
         ${
           order.delivery_address
-            ? `<p style="margin:0 0 0.75rem;font-size:0.88rem;color:var(--text-secondary);"><strong>Endereco de entrega:</strong> ${escapeHtml(order.delivery_address)}</p>`
+            ? `<p style="margin:0 0 0.75rem;font-size:0.88rem;color:var(--text-secondary);"><strong>Endereço de entrega:</strong> ${escapeHtml(order.delivery_address)}</p>`
             : ''
         }
         ${
           order.customer_notes
-            ? `<p style="margin:0 0 0.75rem;font-size:0.88rem;color:var(--text-secondary);"><strong>Observacoes:</strong> ${escapeHtml(order.customer_notes)}</p>`
+            ? `<p style="margin:0 0 0.75rem;font-size:0.88rem;color:var(--text-secondary);"><strong>Observações:</strong> ${escapeHtml(order.customer_notes)}</p>`
             : ''
         }
         <div class="checkout-lines">${itemsHtml}</div>
@@ -909,7 +909,7 @@ export async function renderOrderDetailView(ctx, orderId) {
       ${paymentSectionHtml}
 
       <div class="card" style="margin-top:1rem;">
-        <h2 style="margin:0 0 0.6rem;font-size:1rem;">Historico do Pedido</h2>
+        <h2 style="margin:0 0 0.6rem;font-size:1rem;">Histórico do Pedido</h2>
         <ul class="tracking-list">${trackingHtml || '<li class="text-muted-sm">Pedido recebido.</li>'}</ul>
       </div>
     `;

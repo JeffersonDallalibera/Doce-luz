@@ -653,6 +653,31 @@ export async function simulateWhatsAppMessage(payload) {
   return request('/api/whatsapp/simulate', { method: 'POST', body: payload, auth: true });
 }
 
+/* --- Administradores (Admin) --- */
+
+export async function getAdminUsers() {
+  return request('/api/admin-users', { method: 'GET', auth: true });
+}
+
+export async function createAdminUser(payload) {
+  return request('/api/admin-users', { method: 'POST', body: payload, auth: true });
+}
+
+export async function updateAdminUser(id, payload) {
+  return request(`/api/admin-users/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: payload,
+    auth: true,
+  });
+}
+
+export async function deleteAdminUser(id) {
+  return request(`/api/admin-users/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    auth: true,
+  });
+}
+
 /* --- Notificacoes (Admin) --- */
 
 export async function getNotifications(filters = {}) {
@@ -724,5 +749,9 @@ export const api = {
   deleteWhatsAppSeller,
   getWhatsAppMessages,
   simulateWhatsAppMessage,
+  getAdminUsers,
+  createAdminUser,
+  updateAdminUser,
+  deleteAdminUser,
   getNotifications,
 };

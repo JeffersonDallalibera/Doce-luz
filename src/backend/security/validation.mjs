@@ -1515,3 +1515,72 @@ export function validateWhatsAppSimulateInput(body) {
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: { phone, message, group_jid }, errors: [] };
 }
+
+const ADMIN_ROLES = new Set(['ADMIN', 'OPERADOR']);
+
+/**
+ * Valida cadastro ou edicao de usuario administrador.
+ * @param {unknown} body
+ * @param {{ partial?: boolean }} [options]
+ */
+export function validateAdminUserInput(body, { partial = false } = {}) {
+  if (!isPlainObject(body)) {
+    return { ok: false, errors: ['Payload JSON invalido: esperado um objeto.'] };
+  }
+  const errors = [];
+  const data = {};
+
+  if (!partial || body.name !== undefined) {
+    if (typeof body.name !== 'string' || hasDangerousPayload(body.name)) {
+      errors.push("O campo 'name' deve ser texto valido.");
+    } else {
+      const name = sanitizeText(body.name, 120);
+      if (name.length < 2) {
+        errors.push("O campo 'name' deve ter pelo menos 2 caracteres.");
+      } else {
+        data.name = name;
+      }
+    }
+  }
+
+  if (!partial || body.email !== undefined) {
+    const email = typeof body.email === 'string' ? sanitizeText(body.email, 160).toLowerCase() : '';
+    if (!email || !EMAIL_PATTERN.test(email)) {
+      errors.push("O campo 'email' deve ser um endereco de e-mail valido.");
+    } else {
+      data.email = email;
+    }
+  }
+
+  const hasPassword = body.password !== undefined && body.password !== null && body.password !== '';
+  if (!partial || hasPassword) {
+    const pw = validateStrongPassword(body.password, errors);
+    if (pw !== null) {
+      data.password = pw;
+    }
+  }
+
+  if (body.role !== undefined) {
+    const role = typeof body.role === 'string' ? sanitizeText(body.role, 24).toUpperCase() : '';
+    if (!ADMIN_ROLES.has(role)) {
+      errors.push("O campo 'role' deve ser ADMIN ou OPERADOR.");
+    } else {
+      data.role = role;
+    }
+  } else if (!partial) {
+    data.role = 'ADMIN';
+  }
+
+  if (body.is_active !== undefined) {
+    if (typeof body.is_active !== 'boolean') {
+      errors.push("O campo 'is_active' deve ser booleano.");
+    } else {
+      data.is_active = body.is_active;
+    }
+  } else if (!partial) {
+    data.is_active = true;
+  }
+
+  if (errors.length > 0) return { ok: false, errors: [...new Set(errors)] };
+  return { ok: true, data, errors: [] };
+}

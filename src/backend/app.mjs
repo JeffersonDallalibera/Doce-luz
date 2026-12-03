@@ -45,6 +45,7 @@ import {
   validateStockMovementInput,
   validateWhatsAppSellerInput,
   validateWhatsAppSimulateInput,
+  validateAdminUserInput,
 } from './security/validation.mjs';
 import {
   verifyMercadoPagoSignature,
@@ -644,6 +645,17 @@ export function createApp({
   });
 
   /* Admin - Central WhatsApp (Vendedores, Historico, Config e Simulador) */
+  crud('/api/admin-users', {
+    list: s.listAdminUsers,
+    get: s.getAdminById,
+    create: s.createAdminUser,
+    update: s.updateAdminUser,
+    remove: s.deleteAdminUser,
+    validate: validateAdminUserInput,
+    listKey: 'admins',
+    entityKey: 'admin',
+  });
+
   crud('/api/whatsapp/sellers', {
     list: s.listWhatsAppSellers,
     get: s.getWhatsAppSellerById,

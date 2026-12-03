@@ -54,6 +54,7 @@ import {
   renderOrderDetailView,
 } from './store-views.mjs';
 import {
+  renderAdminUsersView,
   renderStockView,
   renderWhatsAppView,
 } from './ops-views.mjs';
@@ -67,6 +68,7 @@ export const SUPPORTED_VIEWS = [
   'pedidos-online',
   'estoque',
   'whatsapp',
+  'usuarios',
   'vitrine',
   'login',
   'conta',
@@ -85,6 +87,7 @@ const SECTION_TITLES = {
   'pedidos-online': 'Pedidos Online',
   estoque: 'Estoque Dinamico',
   whatsapp: 'WhatsApp Vendas',
+  usuarios: 'Administradores',
   vitrine: 'Vitrine Publica',
   login: 'Acesso Administrativo',
   conta: 'Minha Conta',
@@ -3292,6 +3295,9 @@ async function handleRouteChange() {
       break;
     case 'whatsapp':
       await renderWhatsAppView(getStoreViewCtx());
+      break;
+    case 'usuarios':
+      await renderAdminUsersView(getStoreViewCtx());
       break;
     default:
       await renderVitrineView('');

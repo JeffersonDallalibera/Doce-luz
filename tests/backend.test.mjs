@@ -811,3 +811,44 @@ describe('[BACKEND] Rate limit nao pode ser contornado forjando X-Forwarded-For'
     }
   });
 });
+
+
+describe('[BACKEND] Gestao de Administradores (/api/admin-users)', () => {
+  let ctx;
+  let adminToken;
+  let selfId;
+
+  before(async () => {
+    ctx = await startServer();
+    const login = await ctx.call('POST', '/api/auth/login', {
+      body: { email: ADMIN.email, password: ADMIN.password },
+    });
+    adminToken = login.json.token;
+    selfId = login.json.admin.id;
+  });
+
+  after(() => ctx.close());
+
+  it('[OK] cria novo admin, permite login com o novo e-mail, protege contra auto-exclusao e nao vaza password_hash', async () => {
+    const created = await ctx.call('POST', '/api/admin-users', {
+      token: adminToken,
+      body: { name: 'Socia Doce Luz', email: 'socia@doceluzvelas.com.br', password: 'Socia2026x', role: 'ADMIN' },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.json.admin.email, 'socia@doceluzvelas.com.br');
+    assert.equal(JSON.stringify(created.json).includes('password_hash'), false);
+
+    const newLogin = await ctx.call('POST', '/api/auth/login', {
+      body: { email: 'socia@doceluzvelas.com.br', password: 'Socia2026x' },
+    });
+    assert.equal(newLogin.status, 200);
+    assert.ok(newLogin.json.token);
+
+    const selfDel = await ctx.call('DELETE', `/api/admin-users/${selfId}`, { token: adminToken });
+    assert.equal(selfDel.status, 409);
+
+    const removed = await ctx.call('DELETE', `/api/admin-users/${created.json.admin.id}`, { token: adminToken });
+    assert.equal(removed.status, 200);
+    assert.equal(removed.json.deleted, true);
+  });
+});

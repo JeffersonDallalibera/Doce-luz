@@ -3,28 +3,30 @@
 Gerado automaticamente por `npm run ai:map` (`scripts/codebase-map.mjs`). Leia este arquivo antes de explorar multiplas pastas.
 
 ## 1. Codigo Fonte (`src/`)
-- `src/backend/app.mjs` (1018L, ~9799t) | exports: `createApp`
-- `src/backend/catalog-export.mjs` (190L, ~2302t) | exports: `buildCatalogCsv, buildCatalogHtml, BRAND`
-- `src/backend/db/pg-persistence.mjs` (235L, ~1984t) | exports: `createPgPersistence`
-- `src/backend/mailer.mjs` (264L, ~2388t) | exports: `buildNewOrderEmailForBusiness, buildOrderConfirmationEmailForCustomer, buildPaymentApprovedEmailForBusiness, createResendTransport, createMailer`
+- `src/backend/app.mjs` (1132L, ~11064t) | exports: `createApp`
+- `src/backend/catalog-export.mjs` (190L, ~2350t) | exports: `buildCatalogCsv, buildCatalogHtml, BRAND`
+- `src/backend/db/pg-persistence.mjs` (236L, ~1993t) | exports: `createPgPersistence`
+- `src/backend/mailer.mjs` (296L, ~2780t) | exports: `buildNewOrderEmailForBusiness, buildOrderConfirmationEmailForCustomer, buildPaymentApprovedEmailForBusiness, createResendTransport, createMailer`
 - `src/backend/payments/mercadopago.mjs` (150L, ~1239t) | exports: `mapMercadoPagoStatus, mapMercadoPagoMethod, verifyMercadoPagoSignature, createMercadoPagoClient`
 - `src/backend/security/crypto.mjs` (218L, ~1774t) | exports: `hashPassword, verifyPassword, signToken, verifyToken`
-- `src/backend/security/middleware.mjs` (554L, ~4409t) | exports: `applySecurityHeaders, createRateLimiter, extractBearerOrCookieToken, requireAdminAuth, readJsonBody, parseTrustProxyHops, getClientIp, buildAuthCookie, ...`
-- `src/backend/security/validation.mjs` (1518L, ~12410t) | exports: `sanitizeText, sanitizeMultilineText, validateLoginInput, validateCustomerInput, validateProductInput, validateCatalogInput, validateFinancialEntryInput, validateOrderInput, ...`
+- `src/backend/security/middleware.mjs` (555L, ~4432t) | exports: `applySecurityHeaders, createRateLimiter, extractBearerOrCookieToken, requireAdminAuth, readJsonBody, parseTrustProxyHops, getClientIp, buildAuthCookie, ...`
+- `src/backend/security/permissions.mjs` (149L, ~1753t) | exports: `normalizeAdminRole, roleHasPermission, resolveRoutePermission, canAccessRoute, listRolePermissions, listRoleViews, buildPermissionMatrix, ADMIN_ROLES, ...`
+- `src/backend/security/validation.mjs` (1589L, ~12965t) | exports: `sanitizeText, sanitizeMultilineText, validateLoginInput, validateCustomerInput, validateProductInput, validateCatalogInput, validateFinancialEntryInput, validateOrderInput, ...`
 - `src/backend/server.mjs` (148L, ~1479t)
-- `src/backend/store.mjs` (3447L, ~30220t) | exports: `roundMoney, roundQty, createMemoryStore, StoreError, SQL_QUERIES`
-- `src/backend/whatsapp/parser.mjs` (216L, ~1938t) | exports: `normalizeForSearch, parseWhatsAppCommand, matchCatalogProduct`
-- `src/backend/whatsapp/provider.mjs` (183L, ~1655t) | exports: `verifyMetaWhatsAppSignature, verifyWhatsAppWebhookToken, extractInboundWhatsAppMessages, createWhatsAppProvider, MIN_WEBHOOK_TOKEN_LENGTH`
-- `src/backend/whatsapp/service.mjs` (297L, ~3007t) | exports: `createWhatsAppService`
-- `src/frontend/css/styles.css` (1598L, ~8095t)
-- `src/frontend/index.html` (228L, ~3084t)
-- `src/frontend/js/api.mjs` (729L, ~4846t) | exports: `getToken, setToken, getStoredAdmin, setStoredAdmin, clearSession, onUnauthorized, getCustomerToken, setCustomerToken, ...`
-- `src/frontend/js/app.mjs` (3373L, ~33668t) | exports: `parseHashRoute, parseRouteHash, initApp, SUPPORTED_VIEWS, STORE_VIEWS`
+- `src/backend/store.mjs` (3765L, ~33421t) | exports: `roundMoney, roundQty, createMemoryStore, StoreError, SQL_QUERIES`
+- `src/backend/whatsapp/parser.mjs` (216L, ~1991t) | exports: `normalizeForSearch, parseWhatsAppCommand, matchCatalogProduct`
+- `src/backend/whatsapp/provider.mjs` (183L, ~1701t) | exports: `verifyMetaWhatsAppSignature, verifyWhatsAppWebhookToken, extractInboundWhatsAppMessages, createWhatsAppProvider, MIN_WEBHOOK_TOKEN_LENGTH`
+- `src/backend/whatsapp/service.mjs` (289L, ~3005t) | exports: `createWhatsAppService`
+- `src/frontend/css/styles.css` (1667L, ~8388t)
+- `src/frontend/index.html` (252L, ~3432t)
+- `src/frontend/js/api.mjs` (787L, ~5211t) | exports: `getToken, setToken, getStoredAdmin, setStoredAdmin, clearSession, onUnauthorized, getCustomerToken, setCustomerToken, ...`
+- `src/frontend/js/app.mjs` (3574L, ~35515t) | exports: `parseHashRoute, getAllowedViews, getDefaultAdminView, parseResetTokenFromHash, parseRouteHash, initApp, SUPPORTED_VIEWS, STORE_VIEWS`
 - `src/frontend/js/charts.mjs` (215L, ~2323t) | exports: `renderMonthlyComparisonSvg, renderClassificationBreakdownSvg`
 - `src/frontend/js/formatters.mjs` (187L, ~1254t) | exports: `formatCurrency, formatPercent, formatDateBR, formatMonthShort, calcProfitMargin, slugifyCatalog, escapeHtml, formatClassificationLabel, ...`
-- `src/frontend/js/ops-views.mjs` (616L, ~6740t) | exports: `renderStockView, renderWhatsAppView`
+- `src/frontend/js/ops-views.mjs` (872L, ~9926t) | exports: `renderStockView, renderWhatsAppView, renderAdminUsersView`
 - `src/frontend/js/store-helpers.mjs` (152L, ~1230t) | exports: `computeCartSummary, cartToOrderItems, formatOrderStatusLabel, formatPaymentStatusLabel, formatDeliveryLabel, orderStatusBadgeClass, formatCardNumberInput, formatCardExpiryInput, ...`
-- `src/frontend/js/store-views.mjs` (1082L, ~11120t) | exports: `openCheckoutModal, renderAccountView, renderMyOrdersView, renderOrderDetailView, renderAdminStoreOrdersView`
+- `src/frontend/js/store-views.mjs` (1082L, ~11391t) | exports: `openCheckoutModal, renderAccountView, renderMyOrdersView, renderOrderDetailView, renderAdminStoreOrdersView`
+- `src/frontend/js/today-view.mjs` (157L, ~1416t) | exports: `buildTodayHtml, renderTodayView`
 - `src/frontend/manifest.json` (27L, ~193t)
 
 ## 2. Migrations SQL (`database/migrations/`)
@@ -37,18 +39,19 @@ Gerado automaticamente por `npm run ai:map` (`scripts/codebase-map.mjs`). Leia e
 - `database/migrations/007_create_store_accounts_payments_notifications.sql` (tables: customer_accounts, store_orders, payments, notification_outbox)
 - `database/migrations/008_create_store_lifecycle_lgpd_webhooks.sql` (tables: order_status_history, password_reset_tokens, lgpd_consents, payment_webhook_events)
 - `database/migrations/009_create_dynamic_stock_and_whatsapp.sql` (tables: stock_movements, whatsapp_sellers, whatsapp_messages | views: vw_stock_dynamic_status)
+- `database/migrations/010_create_admin_access_and_password_reset.sql` (tables: admin_password_reset_tokens)
 
 ## 3. Suites de Teste (`tests/`) e Scripts (`scripts/`)
-- `tests/agents.test.mjs` (91L, ~1034t)
-- `tests/backend.test.mjs` (798L, ~8745t)
-- `tests/dba.test.mjs` (382L, ~3509t)
-- `tests/frontend.test.mjs` (368L, ~3362t)
-- `tests/security.test.mjs` (837L, ~8427t)
-- `scripts/agent-audit.mjs` (214L, ~1754t)
-- `scripts/codebase-map.mjs` (117L, ~1102t)
+- `tests/agents.test.mjs` (91L, ~1057t)
+- `tests/backend.test.mjs` (1241L, ~14224t)
+- `tests/dba.test.mjs` (395L, ~3748t)
+- `tests/frontend.test.mjs` (407L, ~3885t)
+- `tests/security.test.mjs` (880L, ~9271t)
+- `scripts/agent-audit.mjs` (214L, ~1807t)
+- `scripts/codebase-map.mjs` (117L, ~1131t)
 - `scripts/migrate.mjs` (87L, ~784t)
-- `scripts/seed-catalog.mjs` (395L, ~3114t)
-- `scripts/token-budget.mjs` (175L, ~1465t)
+- `scripts/seed-catalog.mjs` (395L, ~3212t)
+- `scripts/token-budget.mjs` (175L, ~1509t)
 
 ## 4. Comandos `package.json`
 - `npm run start`: `node src/backend/server.mjs`

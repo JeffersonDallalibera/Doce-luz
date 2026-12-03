@@ -57,6 +57,7 @@ import {
   renderStockView,
   renderWhatsAppView,
 } from './ops-views.mjs';
+import { renderTodayView } from './today-view.mjs';
 import {
   mountStoreChrome,
   renderContactView,
@@ -66,6 +67,7 @@ import {
 import { prepareHighQualityUpload } from './image-upload.mjs';
 
 export const SUPPORTED_VIEWS = [
+  'hoje',
   'painel',
   'financeiro',
   'produtos',
@@ -87,6 +89,7 @@ export const SUPPORTED_VIEWS = [
 export const STORE_VIEWS = new Set(['vitrine', 'contato', 'conta', 'meus-pedidos', 'pedido']);
 
 const SECTION_TITLES = {
+  hoje: 'Hoje',
   painel: 'Painel Executivo',
   financeiro: 'Financeiro & Vendas',
   produtos: 'Produtos & Estoque',
@@ -121,7 +124,7 @@ export function parseHashRoute(rawHash, isAuthenticated = false) {
 
   if (!cleaned) {
     return {
-      view: isAuthenticated ? 'painel' : 'vitrine',
+      view: isAuthenticated ? 'hoje' : 'vitrine',
       slug: '',
     };
   }
@@ -151,7 +154,7 @@ export function parseHashRoute(rawHash, isAuthenticated = false) {
   }
 
   return {
-    view: isAuthenticated ? 'painel' : 'login',
+    view: isAuthenticated ? 'hoje' : 'login',
     slug: '',
   };
 }
@@ -189,8 +192,8 @@ export function getAllowedViews(admin) {
 
 export function getDefaultAdminView(admin) {
   const allowed = getAllowedViews(admin);
-  if (allowed === null) return 'painel';
-  return allowed[0] || 'painel';
+  if (allowed === null) return 'hoje';
+  return allowed[0] || 'hoje';
 }
 
 /**
@@ -3266,6 +3269,9 @@ async function handleRouteChange() {
       break;
     case 'login':
       renderLoginView();
+      break;
+    case 'hoje':
+      await renderTodayView(getStoreViewCtx());
       break;
     case 'redefinir-senha':
       renderResetPasswordView();

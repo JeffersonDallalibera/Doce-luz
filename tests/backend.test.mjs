@@ -1161,6 +1161,139 @@ describe('[BACKEND] Gestao de Administradores (/api/admin-users)', () => {
   });
 });
 
+describe('[BACKEND] Tela Hoje', () => {
+  let ctx;
+  let token;
+  const TODAY = '2026-06-10';
+
+  before(async () => {
+    ctx = await startServer();
+    const login = await ctx.call('POST', '/api/auth/login', {
+      body: { email: ADMIN.email, password: ADMIN.password },
+    });
+    token = login.json.token;
+  });
+  after(() => ctx.close());
+
+  it('[OK] GET /api/today exige token de administrador', async () => {
+    const res = await ctx.call('GET', '/api/today');
+    assert.equal(res.status, 401);
+  });
+
+  it('[OK] GET /api/today rejeita data invalida com 400', async () => {
+    const res = await ctx.call('GET', '/api/today?date=10-06-2026', { token });
+    assert.equal(res.status, 400);
+  });
+
+  it('[OK] estoque baixo aparece na tela Hoje', async () => {
+    const created = await ctx.call('POST', '/api/products', {
+      token,
+      body: {
+        sku: 'DL-HOJE-01',
+        name: 'Vela Hoje Estoque Critico',
+        category: 'Flores e Formas',
+        unit: 'UN',
+        cost_price: 5,
+        sale_price: 18,
+        stock_qty: 1,
+        min_stock_qty: 3,
+      },
+    });
+    assert.equal(created.status, 201);
+    const res = await ctx.call('GET', `/api/today?date=${TODAY}`, { token });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.hoje, TODAY);
+    assert.ok(res.json.estoqueBaixo.itens.some((p) => p.name === 'Vela Hoje Estoque Critico'));
+    assert.ok(res.json.geradoEm);
+  });
+
+  it('[OK] conta SAIDA pendente vencendo aparece e a vencida e marcada', async () => {
+    const mk = (description, competence_date) =>
+      ctx.call('POST', '/api/financial-entries', {
+        token,
+        body: {
+          entry_type: 'SAIDA',
+          classification: 'CUSTO_FIXO',
+          status: 'PENDENTE',
+          description,
+          amount: 120.5,
+          competence_date,
+        },
+      });
+    const late = await mk('Conta vencida hoje-teste', '2026-06-05');
+    const soon = await mk('Conta proxima hoje-teste', '2026-06-14');
+    const far = await mk('Conta distante hoje-teste', '2026-07-30');
+    assert.equal(late.status, 201);
+    assert.equal(soon.status, 201);
+    assert.equal(far.status, 201);
+
+    const res = await ctx.call('GET', `/api/today?date=${TODAY}`, { token });
+    const itens = res.json.contasVencendo.itens;
+    const vencida = itens.find((i) => i.descricao === 'Conta vencida hoje-teste');
+    const proxima = itens.find((i) => i.descricao === 'Conta proxima hoje-teste');
+    assert.equal(vencida.vencida, true);
+    assert.equal(proxima.vencida, false);
+    assert.equal(itens.some((i) => i.descricao === 'Conta distante hoje-teste'), false);
+    assert.equal(res.json.contasVencendo.total, 241);
+  });
+
+  it('[OK] pedido da loja RECEBIDO aparece e pagamento pendente e listado', async () => {
+    const slug = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs[0].slug;
+    const catalog = (await ctx.call('GET', `/api/public/catalogs/${slug}`)).json.catalog;
+    await ctx.call('POST', '/api/store/auth/register', {
+      body: { name: 'Cliente Hoje', email: 'hoje@cliente.com.br', phone: '(11) 98888-1111', password: 'Hoje2026xx' },
+    });
+    const login = await ctx.call('POST', '/api/store/auth/login', {
+      body: { email: 'hoje@cliente.com.br', password: 'Hoje2026xx' },
+    });
+    const order = await ctx.call('POST', '/api/store/orders', {
+      token: login.json.token,
+      body: {
+        catalog_slug: catalog.slug,
+        payment_method: 'PIX',
+        delivery_method: 'RETIRADA',
+        items: [{ product_id: catalog.items[0].product_id, quantity: 1 }],
+      },
+    });
+    assert.equal(order.status, 201);
+
+    const res = await ctx.call('GET', '/api/today', { token });
+    assert.equal(res.status, 200);
+    assert.ok(res.json.pedidosLoja.quantidade >= 1);
+    assert.ok(res.json.pedidosLoja.itens.some((o) => o.fulfillment_status === 'RECEBIDO'));
+    assert.ok(res.json.pagamentosPendentes.quantidade >= 1);
+    assert.ok(res.json.pagamentosPendentes.total > 0);
+  });
+});
+
+describe('[BACKEND] Tela Hoje por perfil', () => {
+  it('[OK] OPERATOR acessa /api/today sem blocos financeiros; ADMIN recebe tudo; hoje e a view padrao', async () => {
+    const ctx = await startServer();
+    try {
+      const admin = (await ctx.call('POST', '/api/auth/login', { body: { email: ADMIN.email, password: ADMIN.password } })).json;
+      const op = await createStaff(ctx, admin.token, { name: 'Operador Hoje', email: 'op.hoje@doceluz.com.br', role: 'OPERATOR' });
+
+      const full = await ctx.call('GET', '/api/today', { token: admin.token });
+      assert.equal(full.status, 200);
+      assert.ok(full.json.contasVencendo);
+      assert.ok(full.json.aReceber);
+
+      const limited = await ctx.call('GET', '/api/today', { token: op.token });
+      assert.equal(limited.status, 200);
+      assert.equal(limited.json.financeiroOculto, true);
+      assert.equal(limited.json.contasVencendo, undefined);
+      assert.equal(limited.json.aReceber, undefined);
+      assert.ok(limited.json.pedidosLoja);
+
+      const me = (await ctx.call('GET', '/api/auth/me', { token: op.token })).json.admin;
+      assert.equal(me.views[0], 'hoje');
+      assert.equal(admin.admin.views[0], 'hoje');
+    } finally {
+      ctx.close();
+    }
+  });
+});
+
 describe('[BACKEND] Contato publico e vitrine sem dados internos', () => {
   const valid = { name: 'Maria Silva', email: 'maria@exemplo.com.br', message: 'Gostaria de um orcamento para lembrancinhas.', subject: 'ATACADO' };
   it('[OK] POST /api/public/contact grava CONTATO_SITE, honeypot e invalido', async () => {

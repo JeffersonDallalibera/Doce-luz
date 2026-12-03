@@ -21,6 +21,7 @@ import {
   listRolePermissions,
   listRoleViews,
   normalizeAdminRole,
+  roleHasPermission,
 } from './security/permissions.mjs';
 import {
   applySecurityHeaders,
@@ -572,6 +573,21 @@ export function createApp({
   route('GET', '/api/dashboard', ({ req, query }) => {
     requireAdmin(req);
     return resolvedStore.getDashboard({ from: query.get('from'), to: query.get('to') });
+  });
+
+  route('GET', '/api/today', ({ req, query }) => {
+    const { admin } = requireAdmin(req);
+    const date = query.get('date');
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw new StoreError('Data invalida. Use o formato YYYY-MM-DD.', 400, 'INVALID_DATE');
+    }
+    const overview = resolvedStore.getTodayOverview({ today: date || undefined });
+    // Contas a pagar e a receber sao dados financeiros: so para perfis com financial.manage.
+    if (!roleHasPermission(admin.role, 'financial.manage')) {
+      const { contasVencendo, aReceber, ...rest } = overview;
+      return { ...rest, financeiroOculto: true };
+    }
+    return overview;
   });
 
   function crud(basePath, { list, get, create, update, remove, validate, listKey, entityKey, listFilters }) {

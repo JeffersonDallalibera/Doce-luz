@@ -307,7 +307,7 @@ test('[FRONTEND] index.html e manifest.json - Mobile-First, CSP sem script inlin
   assert.match(html, /class="bottom-nav"/);
   assert.match(html, /class="sidebar"/);
   const bottomNavMatches = [...html.matchAll(/class="bottom-nav__item"/g)];
-  assert.equal(bottomNavMatches.length, 5, 'A .bottom-nav deve conter 5 itens ergonomicos');
+  assert.equal(bottomNavMatches.length, 6, 'A .bottom-nav deve conter 6 itens ergonomicos (Hoje + 5 secoes)');
 });
 
 test('[FRONTEND] styles.css e app.mjs - Design System Mobile-First, breakpoints e 7 views SPA', () => {
@@ -557,6 +557,17 @@ test('[FRONTEND] Auditoria estrita ZERO EMOJIS em todos os arquivos de src/front
       `[ERRO] Emoji proibido detectado no arquivo: ${relative}`,
     );
   }
+});
+
+test('[FRONTEND] Tela Hoje - view hoje registrada e modulo today-view.mjs exporta renderTodayView', () => {
+  assert.ok(SUPPORTED_VIEWS.includes('hoje'));
+  const file = path.join(FRONTEND_DIR, 'js/today-view.mjs');
+  assert.ok(fs.existsSync(file), 'today-view.mjs ausente');
+  const source = fs.readFileSync(file, 'utf8');
+  assert.match(source, /export\s+async\s+function\s+renderTodayView/);
+  assert.equal(/\p{Extended_Pictographic}/u.test(source), false, 'Emoji proibido em today-view.mjs');
+  const html = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  assert.match(html, /data-nav="hoje"/);
 });
 
 test('[FRONTEND] Catalogos: filtro e toggle Ativo/Inativo na tela de gestao', () => {

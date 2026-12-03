@@ -37,6 +37,7 @@ const ADMIN_ONLY = ['ADMIN'];
 
 /** Permissao -> perfis autorizados, com descricao para a tela de administracao. */
 export const PERMISSIONS = Object.freeze({
+  'today.view': { roles: ALL, label: 'Tela Hoje (pendencias do dia; valores financeiros so para gestao)' },
   'dashboard.view': { roles: MANAGEMENT, label: 'Painel executivo e indicadores' },
   'financial.manage': { roles: MANAGEMENT, label: 'Lancamentos financeiros (entradas, saidas, custos)' },
   'sales.manage': { roles: ALL, label: 'Registrar e consultar vendas' },
@@ -58,6 +59,7 @@ export const PERMISSIONS = Object.freeze({
 
 /** View do painel (hash) -> permissao necessaria para exibir no menu. */
 export const VIEW_PERMISSIONS = Object.freeze({
+  hoje: 'today.view',
   painel: 'dashboard.view',
   financeiro: 'financial.manage',
   produtos: 'products.view',
@@ -76,6 +78,7 @@ export const VIEW_PERMISSIONS = Object.freeze({
 const ROUTE_RULES = [
   { method: 'GET', pattern: /^\/api\/auth\/me$/, permission: null },
   { method: 'GET', pattern: /^\/api\/admin\/permissions$/, permission: null },
+  { method: 'GET', pattern: /^\/api\/today$/, permission: 'today.view' },
   { method: 'GET', pattern: /^\/api\/dashboard$/, permission: 'dashboard.view' },
   { method: '*', pattern: /^\/api\/financial-entries(\/|$)/, permission: 'financial.manage' },
   { method: '*', pattern: /^\/api\/orders$/, permission: 'sales.manage' },

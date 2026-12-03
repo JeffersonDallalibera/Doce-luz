@@ -266,6 +266,11 @@ export async function getDashboard({ from, to } = {}) {
   return request(`/api/dashboard${qs}`, { method: 'GET', auth: true });
 }
 
+export async function getToday(date) {
+  const qs = buildQueryString({ date });
+  return request(`/api/today${qs}`, { method: 'GET', auth: true });
+}
+
 /* --- Controle Financeiro (Entradas, Saidas, Faturamento, Custos) --- */
 
 export async function getFinancialEntries(filters = {}) {
@@ -740,6 +745,7 @@ export const api = {
   logout,
   getMe,
   getDashboard,
+  getToday,
   getFinancialEntries,
   createFinancialEntry,
   updateFinancialEntry,

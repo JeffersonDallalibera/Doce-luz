@@ -121,8 +121,14 @@ server.listen(PORT, HOST, () => {
 });
 
 let expiryTimer = null;
+if (isProduction && PAYMENT_MODE !== 'mercadopago') {
+  console.log(
+    '[WARN] Pagamento online desativado em producao (PAYMENT_MODE != mercadopago): pedidos ficam PENDENTES ate a baixa manual no painel (#pedidos-online).'
+  );
+}
+
 if (ORDER_EXPIRY_MINUTES > 0) {
-  console.log(`[INFO] Pedidos nao pagos serao cancelados apos ${ORDER_EXPIRY_MINUTES} minutos.`);
+  console.log(`[INFO] Pedidos nao pagos serao cancelados apos ${app.config.orderExpiryMinutes} minutos.`);
   expiryTimer = setInterval(() => {
     app.runOrderExpiry().then(
       (expired) => {

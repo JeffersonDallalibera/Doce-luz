@@ -2261,6 +2261,66 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     return { payment: cloneRecord(payment), order: enrichStoreOrder(order) };
   }
 
+  /**
+   * Baixa manual: a equipe confirma o pagamento de um pedido da loja apos conferir o credito
+   * (ex.: Pix recebido na conta). Registra o pagamento com provider MANUAL e auditoria.
+   */
+  function confirmStorePaymentManually(orderId, { method, reference = null }, actor = {}) {
+    const metaRecord = tables.store_orders.get(String(orderId || ''));
+    if (!metaRecord) {
+      throw new StoreError('Pedido da loja nao encontrado.', 404, 'ORDER_NOT_FOUND');
+    }
+    const order = tables.orders.get(metaRecord.order_id);
+    if (!order) {
+      throw new StoreError('Pedido da loja nao encontrado.', 404, 'ORDER_NOT_FOUND');
+    }
+    if (order.status === 'PAGO') {
+      throw new StoreError('Este pedido ja foi pago.', 409, 'ORDER_ALREADY_PAID');
+    }
+    if (order.status === 'CANCELADO') {
+      throw new StoreError('Este pedido foi cancelado.', 409, 'ORDER_CANCELLED');
+    }
+    if (reference) {
+      // Mesmo credito (ex.: ID da transacao Pix) nao pode quitar dois pedidos (uq_payments_provider_ref).
+      for (const p of tables.payments.values()) {
+        if (p.provider === 'MANUAL' && p.provider_ref === reference) {
+          throw new StoreError('Esta referencia de pagamento ja foi usada em outro pedido.', 409, 'DUPLICATE_PAYMENT_REFERENCE');
+        }
+      }
+    }
+    const now = new Date().toISOString();
+    for (const p of tables.payments.values()) {
+      if (p.order_id === order.id && p.status === 'PENDENTE') {
+        p.status = 'CANCELADO';
+        p.updated_at = now;
+      }
+    }
+    const payment = {
+      id: randomUUID(),
+      order_id: order.id,
+      method,
+      status: 'APROVADO',
+      amount: order.total_amount,
+      provider: 'MANUAL',
+      provider_ref: reference || `MANUAL-${randomUUID().slice(0, 8).toUpperCase()}`,
+      failure_reason: null,
+      paid_at: now,
+      created_at: now,
+      updated_at: now,
+    };
+    tables.payments.set(payment.id, payment);
+    markOrderPaid(order, method, actor);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'STORE_PAYMENT_CONFIRMED_MANUALLY',
+      entityType: 'payments',
+      entityId: payment.id,
+      metadata: { order_number: order.order_number, method, amount: payment.amount, reference: reference || null },
+      ipAddress: actor.ipAddress || null,
+    });
+    return { payment: cloneRecord(payment), order: buildAdminStoreOrder(metaRecord) };
+  }
+
   function enqueueNotification({ recipient, subject, body, eventType, orderId = null }) {
     const record = {
       id: randomUUID(),
@@ -3552,6 +3612,7 @@ const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com'])
     listStoreOrdersForAccount,
     getStoreOrderForAccount,
     payStoreOrder,
+    confirmStorePaymentManually,
     cancelOrder,
     listStoreOrdersAdmin,
     getStoreOrderAdmin,

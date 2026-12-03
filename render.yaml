@@ -39,6 +39,11 @@ services:
         value: pedidos@doceluzvelas.com.br
       - key: PAYMENT_MODE
         value: simulated
+      # Sem Mercado Pago, producao usa baixa manual: texto exibido ao cliente (ex.: chave Pix)
+      - key: MANUAL_PAYMENT_INSTRUCTIONS
+        sync: false
+      - key: MANUAL_PAYMENT_EXPIRY_MINUTES
+        value: "1440"
       - key: TRUST_PROXY_HOPS
         value: "1"
       - key: WHATSAPP_MODE

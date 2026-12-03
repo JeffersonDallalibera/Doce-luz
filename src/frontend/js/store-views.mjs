@@ -709,7 +709,30 @@ export async function renderOrderDetailView(ctx, orderId) {
       .join('');
 
     let paymentSectionHtml = '';
-    if (order.status === 'PENDENTE') {
+    const manualPayment = config.onlinePayment === false || config.paymentMode === 'manual';
+    if (order.status === 'PENDENTE' && manualPayment) {
+      const expiryMin = Number(config.orderExpiryMinutes) || 1440;
+      const expiryLabel =
+        expiryMin >= 60 ? `${Math.round(expiryMin / 60)} hora(s)` : `${expiryMin} minuto(s)`;
+      const instructions = String(config.manualPaymentInstructions || '').trim();
+      paymentSectionHtml = `
+        <div class="card" style="margin-top:1rem;">
+          <h2 style="margin:0 0 0.6rem;font-size:1.08rem;">Aguardando confirmacao do pagamento</h2>
+          <p style="margin:0 0 0.6rem;font-size:0.92rem;color:var(--text-secondary);">
+            Seu pedido foi registrado e aguarda a confirmacao do pagamento pela loja.
+            Prazo para pagamento: ${escapeHtml(expiryLabel)}.
+          </p>
+          ${
+            instructions
+              ? `<div class="card" style="background:var(--bg-subtle);padding:0.8rem;">
+                  <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.35rem;">Instrucoes de pagamento:</div>
+                  <div style="white-space:pre-line;word-break:break-word;font-size:0.92rem;">${escapeHtml(instructions)}</div>
+                </div>`
+              : ''
+          }
+        </div>
+      `;
+    } else if (order.status === 'PENDENTE') {
       const isCard = selectedMethod === 'CARTAO_CREDITO' || selectedMethod === 'CARTAO_DEBITO';
       const pixCode = buildSimulatedPixCode(order.order_number, order.total_amount);
       const boletoLine = buildSimulatedBoletoLine(order.order_number, order.total_amount);
@@ -959,6 +982,11 @@ export async function renderAdminStoreOrdersView(ctx) {
                               )
                               .join('')}
                           </select>
+                          ${
+                            o.status === 'PENDENTE'
+                              ? `<button type="button" class="btn btn-success btn-sm" data-admin-order-confirm-pay="${escapeHtml(o.id)}">Confirmar pagamento</button>`
+                              : ''
+                          }
                           <button type="button" class="btn btn-primary btn-sm" data-admin-order-save="${escapeHtml(o.id)}">Validar / Atualizar</button>
                           <button type="button" class="btn btn-danger btn-sm" data-admin-order-cancel="${escapeHtml(o.id)}">Cancelar</button>
                         </div>`
@@ -1034,6 +1062,65 @@ export async function renderAdminStoreOrdersView(ctx) {
           showToast(`Erro ao atualizar status: ${err.message}`, 'error');
           btn.disabled = false;
         }
+      });
+    });
+
+    qsa('[data-admin-order-confirm-pay]', main).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-admin-order-confirm-pay');
+        const order = orders.find((x) => String(x.id) === String(id));
+        const preMethod = STORE_PAYMENT_METHODS.includes(order?.payment_method) ? order.payment_method : 'PIX';
+        const html = `
+          <form id="modal-confirm-pay-form" class="form-grid">
+            <div id="confirm-pay-error" class="alert-banner alert-error hidden"></div>
+            <p style="margin:0;color:var(--text-secondary);">
+              Pedido <strong>${escapeHtml(order?.order_number || id)}</strong> - Total ${escapeHtml(formatCurrency(order?.total_amount || 0))}
+            </p>
+            <div class="alert-banner">[ALERTA] Confirme somente apos ver o valor creditado na conta.</div>
+            <div>
+              <label for="confirm-pay-method">Metodo de pagamento</label>
+              <select id="confirm-pay-method">
+                ${STORE_PAYMENT_METHODS.map(
+                  (m) =>
+                    `<option value="${escapeHtml(m)}" ${preMethod === m ? 'selected' : ''}>${escapeHtml(formatPaymentMethodLabel(m))}</option>`
+                ).join('')}
+              </select>
+            </div>
+            <div>
+              <label for="confirm-pay-reference">Referencia / ID da transacao (opcional)</label>
+              <input type="text" id="confirm-pay-reference" maxlength="80" placeholder="Ex: ID da transacao Pix">
+            </div>
+            <div class="form-actions">
+              <button type="button" class="btn btn-secondary" data-close-modal>Voltar</button>
+              <button type="submit" id="btn-confirm-pay-ord" class="btn btn-success">Confirmar pagamento</button>
+            </div>
+          </form>
+        `;
+        openModal('Confirmar pagamento', html, (container) => {
+          qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+          qs('#modal-confirm-pay-form', container)?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const submitBtn = qs('#btn-confirm-pay-ord', container);
+            const errBox = qs('#confirm-pay-error', container);
+            errBox?.classList.add('hidden');
+            submitBtn.disabled = true;
+            const payload = { method: qs('#confirm-pay-method', container).value };
+            const reference = qs('#confirm-pay-reference', container).value.trim();
+            if (reference) payload.reference = reference;
+            try {
+              await api.confirmStoreOrderPayment(id, payload);
+              closeModal();
+              showToast('Pagamento confirmado com sucesso!', 'success');
+              loadAndPaint();
+            } catch (err) {
+              if (errBox) {
+                errBox.textContent = `[ERRO] ${err.message}`;
+                errBox.classList.remove('hidden');
+              }
+              submitBtn.disabled = false;
+            }
+          });
+        });
       });
     });
 

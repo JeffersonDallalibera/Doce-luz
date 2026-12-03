@@ -107,7 +107,16 @@ const app = createApp({
   authSecret: process.env.AUTH_SECRET,
   adminSeed,
   mail: { mode: MAIL_MODE, transport },
-  payments: { mode: PAYMENT_MODE, mercadoPago, webhookSecret: process.env.MP_WEBHOOK_SECRET || '' },
+  payments: {
+    mode: PAYMENT_MODE,
+    mercadoPago,
+    webhookSecret: process.env.MP_WEBHOOK_SECRET || '',
+    pix: {
+      key: process.env.PIX_KEY || '',
+      merchantName: process.env.PIX_MERCHANT_NAME || 'Doce Luz Velas',
+      merchantCity: process.env.PIX_MERCHANT_CITY || 'Sao Paulo',
+    },
+  },
   orderExpiryMinutes: ORDER_EXPIRY_MINUTES,
   persistence,
 });
@@ -117,6 +126,7 @@ server.listen(PORT, HOST, () => {
   console.log(`[OK] Doce Luz rodando em http://${HOST}:${PORT}`);
   console.log(`[INFO] Dados: ${persistence ? 'PostgreSQL (DATABASE_URL)' : 'memoria (sem DATABASE_URL)'}`);
   console.log(`[INFO] Pagamentos: ${PAYMENT_MODE} | E-mail: ${MAIL_MODE} -> ${app.mailer.notifyEmail}`);
+  console.log(`[INFO] Pix estatico: ${process.env.PIX_KEY ? 'habilitado' : 'desabilitado (PIX_KEY ausente)'}`);
   console.log(`[INFO] WhatsApp: ${process.env.WHATSAPP_MODE || 'simulated'}${process.env.WHATSAPP_ALLOWED_GROUP_JID ? ` | Grupo: ${process.env.WHATSAPP_ALLOWED_GROUP_JID}` : ''}`);
 });
 

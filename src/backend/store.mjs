@@ -33,6 +33,31 @@ function cloneRecord(obj) {
   return structuredClone(obj);
 }
 
+/** Contas da equipe que nao podem ser desativadas, rebaixadas ou excluidas. */
+const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com']);
+
+const BUSINESS_TIME_ZONE = 'America/Sao_Paulo';
+
+/** Data de hoje (YYYY-MM-DD) no fuso de operacao da loja. */
+export function businessTodayIso(now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: BUSINESS_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+/** Catalogo vencido: valid_until anterior a hoje (o proprio dia ainda vale). */
+export function isCatalogExpired(catalog, today = businessTodayIso()) {
+  return Boolean(catalog?.valid_until) && String(catalog.valid_until).slice(0, 10) < today;
+}
+
+/** Catalogo visivel na vitrine: ativo e dentro da validade. */
+export function isCatalogLive(catalog, today = businessTodayIso()) {
+  return catalog?.is_published === true && !isCatalogExpired(catalog, today);
+}
+
 function formatOffsetDate(monthsOffset = 0, day = 10) {
   const now = new Date();
   const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + monthsOffset, 1));
@@ -127,6 +152,7 @@ export const SQL_QUERIES = Object.freeze({
     LEFT JOIN catalog_items ci ON ci.catalog_id = c.id
     LEFT JOIN products p ON p.id = ci.product_id
     WHERE c.is_published = TRUE
+      AND (c.valid_until IS NULL OR c.valid_until >= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date)
     GROUP BY c.id
     ORDER BY c.created_at DESC;
   `,
@@ -138,6 +164,7 @@ export const SQL_QUERIES = Object.freeze({
     JOIN catalog_items ci ON ci.catalog_id = c.id
     JOIN products p ON p.id = ci.product_id
     WHERE c.slug = $1 AND c.is_published = TRUE AND p.is_active = TRUE
+      AND (c.valid_until IS NULL OR c.valid_until >= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date)
     ORDER BY ci.sort_order ASC, p.name ASC;
   `,
   listFinancialEntries: `
@@ -201,6 +228,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     notification_outbox: [],
     order_status_history: [],
     password_reset_tokens: new Map(),
+    admin_password_reset_tokens: new Map(),
     lgpd_consents: [],
     payment_webhook_events: new Map(),
     stock_movements: [],
@@ -250,6 +278,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       role: adminRecord.role,
       is_active: adminRecord.is_active,
       last_login_at: adminRecord.last_login_at,
+      password_changed_at: adminRecord.password_changed_at || null,
       created_at: adminRecord.created_at,
       updated_at: adminRecord.updated_at,
     };
@@ -355,6 +384,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     items.sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
     return {
       ...cloneRecord(catalog),
+      is_expired: isCatalogExpired(catalog),
       item_count: items.length,
       items_count: items.length,
       items,
@@ -413,6 +443,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
           sale_price: product.sale_price,
           custom_price: ci.custom_price,
           final_price: finalPrice,
+          in_stock: Number(product.stock_qty || 0) > 0,
           featured: ci.featured,
           sort_order: ci.sort_order,
         });
@@ -1036,8 +1067,9 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
 
   function getPublicCatalogs() {
     const list = [];
+    const today = businessTodayIso();
     for (const catalog of tables.catalogs.values()) {
-      if (catalog.is_published === true) {
+      if (isCatalogLive(catalog, today)) {
         list.push(buildPublicCatalogSummary(catalog));
       }
     }
@@ -1048,7 +1080,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
   function getPublicCatalogBySlug(slug) {
     const normalized = String(slug || '').trim().toLowerCase();
     for (const catalog of tables.catalogs.values()) {
-      if (catalog.slug.toLowerCase() === normalized && catalog.is_published === true) {
+      if (catalog.slug.toLowerCase() === normalized && isCatalogLive(catalog)) {
         return buildPublicCatalogDetail(catalog);
       }
     }
@@ -1693,7 +1725,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     if (!catalog) {
       throw new StoreError('Catalogo nao encontrado ou indisponivel.', 404, 'CATALOG_NOT_FOUND');
     }
-    if (catalog.valid_until && catalog.valid_until < new Date().toISOString().slice(0, 10)) {
+    if (isCatalogExpired(catalog)) {
       throw new StoreError('Este catalogo expirou e nao aceita novos pedidos.', 409, 'CATALOG_EXPIRED');
     }
 
@@ -2355,6 +2387,104 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       .filter((n) => (!status || n.status === status) && (!orderId || n.order_id === orderId))
       .map(cloneRecord)
       .reverse();
+  }
+
+  /* --- Tela Hoje (pendencias do dia) --- */
+
+  function localDateString(d = new Date()) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function addDaysToDate(dateStr, days) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + days));
+    return dt.toISOString().slice(0, 10);
+  }
+
+  function getTodayOverview({ today } = {}) {
+    const todayStr = typeof today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(today) ? today : localDateString();
+    const limit = addDaysToDate(todayStr, 7);
+
+    const summarizeOrder = (o) => ({
+      id: o.id,
+      numero: o.order_number,
+      cliente: o.customer_name || null,
+      total: o.total_amount,
+      delivery_method: o.delivery_method || null,
+      fulfillment_status: o.fulfillment_status,
+      payment_status: o.payment_status,
+      created_at: o.created_at,
+    });
+
+    const activeFulfillment = ['RECEBIDO', 'EM_PREPARO', 'PRONTO'];
+    const storeOrders = listStoreOrdersAdmin();
+    const ativos = storeOrders.filter(
+      (o) => activeFulfillment.includes(o.fulfillment_status) && o.payment_status !== 'CANCELADO'
+    );
+    const porStatus = { RECEBIDO: 0, EM_PREPARO: 0, PRONTO: 0 };
+    for (const o of ativos) porStatus[o.fulfillment_status] += 1;
+    const pendentesPgto = storeOrders.filter(
+      (o) => o.payment_status === 'PENDENTE' && o.fulfillment_status !== 'CANCELADO'
+    );
+
+    const collectEntries = (type) => {
+      const list = [];
+      let total = 0;
+      for (const e of tables.financial_entries.values()) {
+        if (e.entry_type !== type || e.status !== 'PENDENTE') continue;
+        if (e.competence_date > limit) continue;
+        total = roundMoney(total + e.amount);
+        list.push({
+          id: e.id,
+          descricao: e.description || null,
+          valor: e.amount,
+          data: e.competence_date,
+          vencida: e.competence_date < todayStr,
+        });
+      }
+      list.sort((a, b) => a.data.localeCompare(b.data));
+      return { quantidade: list.length, total, itens: list.slice(0, 20) };
+    };
+
+    const estoqueItens = [];
+    for (const p of tables.products.values()) {
+      if (p.is_active === false) continue;
+      if (Number(p.stock_qty) <= Number(p.min_stock_qty)) {
+        estoqueItens.push({ id: p.id, name: p.name, stock_qty: p.stock_qty, min_stock_qty: p.min_stock_qty });
+      }
+    }
+    estoqueItens.sort((a, b) => a.stock_qty - b.stock_qty);
+
+    let vendasQtd = 0;
+    let vendasTotal = 0;
+    for (const o of tables.orders.values()) {
+      if (o.status === 'CANCELADO') continue;
+      const isStore = tables.store_orders.has(o.id);
+      if (isStore && o.status !== 'PAGO') continue;
+      if (String(o.competence_date || o.occurred_at || o.created_at || '').slice(0, 10) !== todayStr) continue;
+      vendasQtd += 1;
+      vendasTotal = roundMoney(vendasTotal + o.total_amount);
+    }
+
+    return {
+      hoje: todayStr,
+      pedidosLoja: {
+        quantidade: ativos.length,
+        por_status: porStatus,
+        itens: ativos.slice(0, 20).map(summarizeOrder),
+      },
+      pagamentosPendentes: {
+        quantidade: pendentesPgto.length,
+        total: roundMoney(pendentesPgto.reduce((s, o) => s + o.total_amount, 0)),
+        itens: pendentesPgto.slice(0, 20).map(summarizeOrder),
+      },
+      contasVencendo: collectEntries('SAIDA'),
+      aReceber: collectEntries('ENTRADA'),
+      estoqueBaixo: { quantidade: estoqueItens.length, itens: estoqueItens.slice(0, 20) },
+      vendasHoje: { quantidade: vendasQtd, total: vendasTotal },
+      geradoEm: new Date().toISOString(),
+    };
   }
 
   /* --- Painel Executivo (Dashboard Consolidado) --- */
@@ -3397,8 +3527,6 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     return list.slice(0, Math.max(1, Math.min(Number(limit) || 80, 300)));
   }
 
-const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com']);
-
   function listAdminUsers() {
     return [...tables.admin_users.values()]
       .map(sanitizeAdminPublic)
@@ -3414,13 +3542,18 @@ const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com'])
     return null;
   }
 
+  /** Conta administradores ativos com perfil ADMIN (garante que a equipe nunca fique sem gestor). */
   function countActiveAdmins(excludeId = null) {
     let count = 0;
     for (const a of tables.admin_users.values()) {
       if (excludeId && a.id === excludeId) continue;
-      if (a.is_active !== false) count += 1;
+      if (a.is_active !== false && (a.role || 'ADMIN') === 'ADMIN') count += 1;
     }
     return count;
+  }
+
+  function isPermanentAdmin(record) {
+    return PERMANENT_ADMIN_EMAILS.has(String(record?.email || '').toLowerCase());
   }
 
   function createAdminUser(data, actor = {}) {
@@ -3433,9 +3566,10 @@ const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com'])
       name: data.name,
       email: data.email.toLowerCase(),
       password_hash: hashPassword(data.password),
-      role: data.role || 'ADMIN',
+      role: data.role || 'OPERATOR',
       is_active: data.is_active !== false,
       last_login_at: null,
+      password_changed_at: now,
       created_at: now,
       updated_at: now,
     };
@@ -3460,8 +3594,7 @@ const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com'])
     if (data.email !== undefined && findAdminByEmailNormalized(data.email, key)) {
       throw new StoreError('Outro administrador ja utiliza este e-mail.', 409, 'DUPLICATE_ADMIN_EMAIL');
     }
-    const isPermanent = PERMANENT_ADMIN_EMAILS.has(String(existing.email || '').toLowerCase());
-    if (isPermanent) {
+    if (isPermanentAdmin(existing)) {
       if (data.is_active === false) {
         throw new StoreError('Este administrador e permanente e nao pode ser desativado.', 409, 'PERMANENT_ADMIN_PROTECTED');
       }
@@ -3473,24 +3606,31 @@ const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com'])
       }
     }
     if (data.is_active === false) {
-      if (PERMANENT_ADMIN_EMAILS.has(String(existing.email || '').toLowerCase())) {
-      throw new StoreError('Este administrador e permanente e nao pode ser excluido.', 409, 'PERMANENT_ADMIN_PROTECTED');
-    }
-    if (actor.adminId && actor.adminId === key) {
+      if (actor.adminId && actor.adminId === key) {
         throw new StoreError('Voce nao pode desativar a propria conta administrativa.', 409, 'CANNOT_DEACTIVATE_SELF');
       }
       if (countActiveAdmins(key) === 0) {
         throw new StoreError('O sistema precisa manter pelo menos um administrador ativo.', 409, 'LAST_ACTIVE_ADMIN');
       }
     }
+    const demotesAdmin = data.role !== undefined && data.role !== 'ADMIN' && (existing.role || 'ADMIN') === 'ADMIN';
+    if (demotesAdmin) {
+      if (actor.adminId && actor.adminId === key) {
+        throw new StoreError('Voce nao pode remover o proprio perfil ADMIN.', 409, 'CANNOT_DEMOTE_SELF');
+      }
+      if (countActiveAdmins(key) === 0) {
+        throw new StoreError('O sistema precisa manter pelo menos um administrador ativo.', 409, 'LAST_ACTIVE_ADMIN');
+      }
+    }
+    const nowIso = new Date().toISOString();
     const updated = {
       ...existing,
       ...(data.name !== undefined ? { name: data.name } : {}),
       ...(data.email !== undefined ? { email: data.email.toLowerCase() } : {}),
       ...(data.role !== undefined ? { role: data.role } : {}),
       ...(data.is_active !== undefined ? { is_active: Boolean(data.is_active) } : {}),
-      ...(data.password ? { password_hash: hashPassword(data.password) } : {}),
-      updated_at: new Date().toISOString(),
+      ...(data.password ? { password_hash: hashPassword(data.password), password_changed_at: nowIso } : {}),
+      updated_at: nowIso,
     };
     tables.admin_users.set(key, updated);
     recordAudit({
@@ -3498,7 +3638,12 @@ const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com'])
       action: 'ADMIN_USER_UPDATED',
       entityType: 'admin_users',
       entityId: key,
-      metadata: { email: updated.email, is_active: updated.is_active, password_changed: Boolean(data.password) },
+      metadata: {
+        email: updated.email,
+        role: updated.role,
+        is_active: updated.is_active,
+        password_changed: Boolean(data.password),
+      },
       ipAddress: actor.ipAddress || null,
     });
     return sanitizeAdminPublic(updated);
@@ -3510,7 +3655,7 @@ const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com'])
     if (!existing) {
       throw new StoreError('Administrador nao encontrado.', 404, 'ADMIN_NOT_FOUND');
     }
-    if (PERMANENT_ADMIN_EMAILS.has(String(existing.email || '').toLowerCase())) {
+    if (isPermanentAdmin(existing)) {
       throw new StoreError('Este administrador e permanente e nao pode ser excluido.', 409, 'PERMANENT_ADMIN_PROTECTED');
     }
     if (actor.adminId && actor.adminId === key) {
@@ -3520,6 +3665,9 @@ const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com'])
       throw new StoreError('O sistema precisa manter pelo menos um administrador ativo.', 409, 'LAST_ACTIVE_ADMIN');
     }
     tables.admin_users.delete(key);
+    for (const [hash, t] of tables.admin_password_reset_tokens) {
+      if (t.admin_user_id === key) tables.admin_password_reset_tokens.delete(hash);
+    }
     recordAudit({
       adminUserId: actor.adminId || null,
       action: 'ADMIN_USER_DELETED',
@@ -3533,8 +3681,64 @@ const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com'])
 
   /* --- Snapshot para persistencia PostgreSQL (src/backend/db/pg-persistence.mjs) --- */
 
+  /* --- Recuperacao de senha da equipe (admin_password_reset_tokens, migration 010) --- */
+
+  function createAdminPasswordResetToken(email, { ttlMinutes = 30, ipAddress = null } = {}) {
+    const admin = findAdminByEmailNormalized(email);
+    if (!admin || admin.is_active === false) return null;
+    const now = new Date();
+    for (const t of tables.admin_password_reset_tokens.values()) {
+      if (t.admin_user_id === admin.id && !t.used_at) t.used_at = now.toISOString();
+    }
+    const raw = randomBytes(32).toString('hex');
+    const record = {
+      id: randomUUID(),
+      admin_user_id: admin.id,
+      token_hash: hashToken(raw),
+      expires_at: new Date(now.getTime() + ttlMinutes * 60 * 1000).toISOString(),
+      used_at: null,
+      created_at: now.toISOString(),
+    };
+    tables.admin_password_reset_tokens.set(record.token_hash, record);
+    recordAudit({
+      adminUserId: admin.id,
+      action: 'ADMIN_PASSWORD_RESET_REQUESTED',
+      entityType: 'admin_users',
+      entityId: admin.id,
+      metadata: {},
+      ipAddress,
+    });
+    return { token: raw, expires_at: record.expires_at, admin: sanitizeAdminPublic(admin) };
+  }
+
+  function resetAdminPasswordWithToken(rawToken, newPassword, { ipAddress = null } = {}) {
+    const record = tables.admin_password_reset_tokens.get(hashToken(rawToken));
+    const nowIso = new Date().toISOString();
+    if (!record || record.used_at || record.expires_at < nowIso) {
+      throw new StoreError('Link de redefinicao invalido ou expirado.', 400, 'RESET_TOKEN_INVALID');
+    }
+    const admin = tables.admin_users.get(record.admin_user_id);
+    if (!admin || admin.is_active === false) {
+      throw new StoreError('Link de redefinicao invalido ou expirado.', 400, 'RESET_TOKEN_INVALID');
+    }
+    admin.password_hash = hashPassword(newPassword);
+    admin.password_changed_at = nowIso;
+    admin.updated_at = nowIso;
+    record.used_at = nowIso;
+    recordAudit({
+      adminUserId: admin.id,
+      action: 'ADMIN_PASSWORD_RESET_COMPLETED',
+      entityType: 'admin_users',
+      entityId: admin.id,
+      metadata: {},
+      ipAddress,
+    });
+    return sanitizeAdminPublic(admin);
+  }
+
   const SNAPSHOT_KEYS = {
     password_reset_tokens: (r) => r.token_hash,
+    admin_password_reset_tokens: (r) => r.token_hash,
     payment_webhook_events: (r) => `${r.provider}:${r.external_event_id}`,
     store_orders: (r) => r.order_id,
   };
@@ -3605,6 +3809,7 @@ const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com'])
     listOrders,
     createOrder,
     getDashboard,
+    getTodayOverview,
     registerCustomerAccount,
     authenticateCustomer,
     getCustomerAccount,
@@ -3621,6 +3826,8 @@ const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com'])
     expireUnpaidOrders,
     createPasswordResetToken,
     resetPasswordWithToken,
+    createAdminPasswordResetToken,
+    resetAdminPasswordWithToken,
     recordConsent,
     exportCustomerData,
     deleteCustomerAccount,

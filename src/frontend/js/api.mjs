@@ -5,6 +5,8 @@
  * Sessao do cliente da Loja Online fica isolada em "doceluz_customer_token".
  */
 
+import { prepareHighQualityUpload } from './image-upload.mjs';
+
 export const TOKEN_STORAGE_KEY = 'doceluz_admin_token';
 export const ADMIN_USER_STORAGE_KEY = 'doceluz_admin_user';
 export const CUSTOMER_TOKEN_STORAGE_KEY = 'doceluz_customer_token';
@@ -264,6 +266,11 @@ export async function getDashboard({ from, to } = {}) {
   return request(`/api/dashboard${qs}`, { method: 'GET', auth: true });
 }
 
+export async function getToday(date) {
+  const qs = buildQueryString({ date });
+  return request(`/api/today${qs}`, { method: 'GET', auth: true });
+}
+
 /* --- Controle Financeiro (Entradas, Saidas, Faturamento, Custos) --- */
 
 export async function getFinancialEntries(filters = {}) {
@@ -408,6 +415,10 @@ export async function getPublicCatalogs() {
   return request('/api/public/catalogs', { method: 'GET', auth: false });
 }
 
+export async function sendPublicContact(payload) {
+  return request('/api/public/contact', { method: 'POST', body: payload, auth: false });
+}
+
 export async function getPublicCatalogBySlug(slug) {
   return request(`/api/public/catalogs/${encodeURIComponent(slug)}`, {
     method: 'GET',
@@ -481,6 +492,18 @@ export async function createStoreOrder(payload) {
   });
 }
 
+export async function getStoreOrderPix(id) {
+  return request(`/api/store/orders/${encodeURIComponent(id)}/pix`, {
+    method: 'GET',
+    customerAuth: true,
+  });
+}
+
+export async function getAdminPix({ amount, txid, description } = {}) {
+  const qs = buildQueryString({ amount, txid: txid || undefined, description: description || undefined });
+  return request(`/api/pix${qs}`, { method: 'GET', auth: true });
+}
+
 export async function payStoreOrder(id, payload) {
   return request(`/api/store/orders/${encodeURIComponent(id)}/pay`, {
     method: 'POST',
@@ -495,6 +518,26 @@ export async function storeForgotPassword(email) {
     body: { email },
     auth: false,
   });
+}
+
+export async function adminForgotPassword(email) {
+  return request('/api/auth/forgot-password', {
+    method: 'POST',
+    body: { email },
+    auth: false,
+  });
+}
+
+export async function adminResetPassword(token, password) {
+  return request('/api/auth/reset-password', {
+    method: 'POST',
+    body: { token, password },
+    auth: false,
+  });
+}
+
+export async function getAdminPermissions() {
+  return request('/api/admin/permissions', { method: 'GET', auth: true });
 }
 
 export async function storeResetPassword({ token, password }) {
@@ -553,7 +596,21 @@ export async function confirmStoreOrderPayment(id, payload) {
 
 /* --- Upload de Imagens e Exportacao do Catalogo (Somente Admin) --- */
 
-export async function uploadProductImage(file) {
+export async function uploadProductImage(originalFile) {
+  let file = originalFile;
+  let upload = null;
+  try {
+    const prepared = await prepareHighQualityUpload(originalFile);
+    file = prepared.file;
+    upload = {
+      width: prepared.width,
+      height: prepared.height,
+      wasOptimized: prepared.wasOptimized,
+      lowResWarning: prepared.lowResWarning,
+    };
+  } catch (error) {
+    console.warn('[WARN] Falha ao otimizar imagem; enviando original.', error);
+  }
   const token = getToken();
   const headers = {
     Accept: 'application/json',
@@ -576,6 +633,9 @@ export async function uploadProductImage(file) {
   if (!response.ok) {
     const detailed = Array.isArray(payload?.errors) ? payload.errors.join(' ') : '';
     throw new ApiError(payload?.error || detailed || `Falha ao enviar imagem (${response.status})`, response.status, payload);
+  }
+  if (upload && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    return { ...payload, upload };
   }
   return payload;
 }
@@ -705,6 +765,7 @@ export const api = {
   logout,
   getMe,
   getDashboard,
+  getToday,
   getFinancialEntries,
   createFinancialEntry,
   updateFinancialEntry,
@@ -725,6 +786,7 @@ export const api = {
   updateCatalog,
   deleteCatalog,
   getPublicCatalogs,
+  sendPublicContact,
   getPublicCatalogBySlug,
   getCustomerToken,
   getStoredCustomer,
@@ -738,7 +800,12 @@ export const api = {
   getStoreOrder,
   createStoreOrder,
   payStoreOrder,
+  getStoreOrderPix,
+  getAdminPix,
   storeForgotPassword,
+  adminForgotPassword,
+  adminResetPassword,
+  getAdminPermissions,
   storeResetPassword,
   storeExportData,
   storeDeleteAccount,

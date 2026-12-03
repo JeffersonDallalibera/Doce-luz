@@ -834,3 +834,185 @@ describe('[SECURITY] Recuperacao de senha, LGPD, status de pedido e webhook', ()
     assert.equal(verifyMetaWhatsAppSignature({ rawBody: raw, signatureHeader: 'sha256=' + '0'.repeat(64), appSecret: secret }), false);
   });
 });
+
+describe('[SECURITY] Permissoes por perfil (permissions.mjs)', async () => {
+  const perms = await import('../src/backend/security/permissions.mjs');
+
+  test('[OK] rota administrativa desconhecida e fail-closed (somente ADMIN)', () => {
+    assert.equal(perms.canAccessRoute('ADMIN', 'GET', '/api/rota-inexistente'), true);
+    assert.equal(perms.canAccessRoute('MANAGER', 'GET', '/api/rota-inexistente'), false);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'POST', '/api/rota-inexistente'), false);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'DELETE', '/api/admin/qualquer-coisa'), false);
+  });
+
+  test('[OK] regras por perfil em rotas conhecidas', () => {
+    assert.equal(perms.canAccessRoute('OPERATOR', 'GET', '/api/dashboard'), false);
+    assert.equal(perms.canAccessRoute('MANAGER', 'GET', '/api/dashboard'), true);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'GET', '/api/products'), true);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'POST', '/api/products'), false);
+    assert.equal(perms.canAccessRoute('MANAGER', 'GET', '/api/admin-users'), false);
+    assert.equal(perms.canAccessRoute('ADMIN', 'GET', '/api/admin-users'), true);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'GET', '/api/auth/me'), true);
+  });
+
+  test('[OK] normalizeAdminRole aceita aliases e rejeita valores invalidos', () => {
+    assert.equal(perms.normalizeAdminRole('operador'), 'OPERATOR');
+    assert.equal(perms.normalizeAdminRole(' OPERADOR '), 'OPERATOR');
+    assert.equal(perms.normalizeAdminRole('gerente'), 'MANAGER');
+    assert.equal(perms.normalizeAdminRole('Administrador'), 'ADMIN');
+    assert.equal(perms.normalizeAdminRole('ADMIN'), 'ADMIN');
+    assert.equal(perms.normalizeAdminRole('ROOT'), null);
+    assert.equal(perms.normalizeAdminRole(''), null);
+    assert.equal(perms.normalizeAdminRole(undefined), null);
+    assert.equal(perms.normalizeAdminRole(42), null);
+  });
+
+  test('[OK] matriz de permissoes contem os 3 perfis e views por perfil', () => {
+    const matrix = perms.buildPermissionMatrix();
+    assert.deepEqual(matrix.roles.map((r) => r.role).sort(), ['ADMIN', 'MANAGER', 'OPERATOR']);
+    assert.ok(matrix.permissions.length > 0);
+    assert.ok(matrix.permissions.every((p) => p.roles.includes('ADMIN')));
+    assert.equal(perms.listRoleViews('OPERATOR').includes('usuarios'), false);
+    assert.equal(perms.listRoleViews('OPERATOR').includes('painel'), false);
+    assert.ok(perms.listRoleViews('ADMIN').includes('usuarios'));
+  });
+});
+
+import {
+  crc16Ccitt,
+  buildPixPayload,
+  validatePixKey,
+  validatePixAmount,
+  validatePixTxid,
+  deriveTxid,
+} from '../src/backend/payments/pix.mjs';
+import { encodeQr, qrToSvg, reedSolomonRemainder } from '../src/backend/payments/qrcode.mjs';
+
+describe('[SECURITY] Pix estatico (BR Code)', () => {
+  const base = { key: 'a@b.com', merchantName: 'Doce Luz Velas', merchantCity: 'Sao Paulo', amount: 10.5, txid: 'PED1' };
+
+  test('[OK] CRC16-CCITT bate com o vetor padrao e com o payload', () => {
+    assert.equal(crc16Ccitt('123456789'), '29B1');
+    const payload = buildPixPayload(base);
+    const body = payload.slice(0, -4);
+    assert.ok(body.endsWith('6304'));
+    assert.equal(payload.slice(-4), crc16Ccitt(body));
+    assert.match(payload, /^00020126/);
+    assert.ok(payload.includes('0014br.gov.bcb.pix'));
+    assert.ok(payload.includes('540510.50'));
+    assert.ok(payload.includes('5802BR'));
+    assert.ok(payload.includes('5914DOCE LUZ VELAS'));
+  });
+
+  test('[OK] normaliza acentos, limita nome (25) e cidade (15)', () => {
+    const p = buildPixPayload({ ...base, merchantName: 'Doce Luz Velas Aromaticas e Presentes Ltda', merchantCity: 'Sao Jose dos Pinhais' });
+    assert.ok(p.includes('5925DOCE LUZ VELAS AROMATICAS'));
+    assert.ok(p.includes('6015SAO JOSE DOS PI'));
+    const acc = buildPixPayload({ ...base, merchantName: 'Jose Acucar', merchantCity: 'Brasilia' });
+    assert.ok(acc.includes('JOSE ACUCAR'));
+  });
+
+  test('[ERRO] valida valor, txid e chave', () => {
+    assert.equal(validatePixAmount('10.50').ok, true);
+    assert.equal(validatePixAmount('10,5').amount, '10.50');
+    for (const bad of ['0', '-1', '1000000', '10.505', 'abc', '', null]) {
+      assert.equal(validatePixAmount(bad).ok, false, String(bad));
+    }
+    assert.equal(validatePixAmount('999999.99').ok, true);
+    assert.equal(validatePixTxid('PED123').ok, true);
+    for (const bad of ['', 'PED-1', 'a'.repeat(26), 'ped 1']) {
+      assert.equal(validatePixTxid(bad).ok, false, bad);
+    }
+    assert.equal(deriveTxid('LOJA-2026-0001'), 'LOJA20260001');
+    assert.equal(validatePixKey('a@b.com').type, 'EMAIL');
+    assert.equal(validatePixKey('12345678901').type, 'CPF');
+    assert.equal(validatePixKey('12345678000195').type, 'CNPJ');
+    assert.equal(validatePixKey('+5511987654321').type, 'TELEFONE');
+    assert.equal(validatePixKey('123e4567-e89b-12d3-a456-426614174000').type, 'EVP');
+    assert.equal(validatePixKey('abc').ok, false);
+    assert.equal(validatePixKey('').ok, false);
+    assert.throws(() => buildPixPayload({ ...base, amount: 0 }), RangeError);
+    assert.throws(() => buildPixPayload({ ...base, txid: 'a-b' }), RangeError);
+    assert.throws(() => buildPixPayload({ ...base, key: 'xx' }), RangeError);
+  });
+});
+
+describe('[SECURITY] Encoder QR Code', () => {
+  test('[OK] Reed-Solomon bate com o vetor HELLO WORLD 1-M', () => {
+    const data = [32, 91, 11, 120, 209, 114, 220, 77, 67, 64, 236, 17, 236, 17, 236, 17];
+    assert.deepEqual(reedSolomonRemainder(data, 10), [196, 35, 39, 119, 235, 215, 231, 226, 93, 23]);
+  });
+
+  test('[OK] versao 1 tem 21x21 com finder patterns nos 3 cantos', () => {
+    const m = encodeQr('HELLO');
+    assert.equal(m.length, 21);
+    const finderAt = (ox, oy) => {
+      for (let y = 0; y < 7; y += 1) {
+        for (let x = 0; x < 7; x += 1) {
+          const edge = x === 0 || y === 0 || x === 6 || y === 6;
+          const core = x >= 2 && x <= 4 && y >= 2 && y <= 4;
+          assert.equal(m[oy + y][ox + x], edge || core, `finder ${ox},${oy} em ${x},${y}`);
+        }
+      }
+    };
+    finderAt(0, 0);
+    finderAt(14, 0);
+    finderAt(0, 14);
+  });
+
+  test('[OK] tamanho cresce por versao e excesso de bytes e rejeitado', () => {
+    assert.equal(encodeQr('x'.repeat(14)).length, 21);
+    assert.equal(encodeQr('x'.repeat(15)).length, 25);
+    assert.equal(encodeQr('x'.repeat(62)).length, 33);
+    assert.equal(encodeQr('x'.repeat(122)).length, 45);
+    assert.equal(encodeQr('x'.repeat(213)).length, 57);
+    assert.throws(() => encodeQr('x'.repeat(214)), RangeError);
+  });
+
+  test('[OK] payload Pix gera SVG com path unico', () => {
+    const svg = qrToSvg(encodeQr(buildPixPayload({ key: 'a@b.com', merchantName: 'Loja', merchantCity: 'Rio', amount: 5 })));
+    assert.ok(svg.startsWith('<svg'));
+    assert.equal(svg.match(/<path/g).length, 1);
+    assert.ok(svg.includes('crispEdges'));
+  });
+});
+
+describe('[SECURITY] Permissoes das rotas Hoje e Pix', () => {
+  test('[OK] /api/today e /api/pix liberados aos tres perfis; financeiro segue restrito', async () => {
+    const { canAccessRoute } = await import('../src/backend/security/permissions.mjs');
+    for (const role of ['ADMIN', 'MANAGER', 'OPERATOR']) {
+      assert.equal(canAccessRoute(role, 'GET', '/api/today'), true);
+      assert.equal(canAccessRoute(role, 'GET', '/api/pix'), true);
+    }
+    assert.equal(canAccessRoute('OPERATOR', 'POST', '/api/pix'), false);
+    assert.equal(canAccessRoute('OPERATOR', 'GET', '/api/financial-entries'), false);
+  });
+});
+
+import { validatePublicContactInput } from '../src/backend/security/validation.mjs';
+
+describe('[SECURITY] validatePublicContactInput', () => {
+  const base = { name: 'Maria Silva', email: 'maria@exemplo.com.br', message: 'Gostaria de um orcamento para lembrancinhas.' };
+  test('[OK] payload valido aplica padroes', () => {
+    const r = validatePublicContactInput({ ...base, phone: '+55 (11) 99999-0000', subject: 'atacado' });
+    assert.equal(r.ok, true);
+    assert.equal(r.spam, false);
+    assert.equal(r.data.subject, 'ATACADO');
+    assert.equal(validatePublicContactInput(base).data.subject, 'OUTRO');
+    assert.equal(validatePublicContactInput(base).data.phone, null);
+  });
+  test('[OK] rejeita e-mail invalido, mensagem curta e subject invalido', () => {
+    assert.equal(validatePublicContactInput({ ...base, email: 'nao-e-email' }).ok, false);
+    assert.equal(validatePublicContactInput({ ...base, message: 'curta' }).ok, false);
+    assert.equal(validatePublicContactInput({ ...base, subject: 'HACK' }).ok, false);
+    assert.equal(validatePublicContactInput({ ...base, phone: 'abc' }).ok, false);
+  });
+  test('[OK] rejeita payload perigoso', () => {
+    assert.equal(validatePublicContactInput({ ...base, message: '<script>alert(1)</script> mensagem longa' }).ok, false);
+    assert.equal(validatePublicContactInput({ ...base, name: '<script>x</script>' }).ok, false);
+  });
+  test('[OK] honeypot website marca spam sem erro', () => {
+    const r = validatePublicContactInput({ ...base, website: 'http://spam.example' });
+    assert.deepEqual({ ok: r.ok, spam: r.spam, data: r.data }, { ok: true, spam: true, data: null });
+  });
+});

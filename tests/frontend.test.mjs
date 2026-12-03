@@ -673,6 +673,18 @@ test('[FRONTEND] Tela Hoje - view hoje registrada e modulo today-view.mjs export
   assert.match(html, /data-nav="hoje"/);
 });
 
+test('[OK] Pix: botao Copiar, QR e chamadas de API presentes no frontend', () => {
+  const views = fs.readFileSync(path.join(FRONTEND_DIR, 'js/store-views.mjs'), 'utf8');
+  assert.ok(views.includes('data-pix-copy'));
+  assert.ok(views.includes('>Copiar<'));
+  assert.ok(views.includes('navigator.clipboard'));
+  assert.ok(views.includes('data-admin-order-pix'));
+  const apiSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js/api.mjs'), 'utf8');
+  assert.ok(apiSrc.includes('getStoreOrderPix'));
+  assert.ok(apiSrc.includes('getAdminPix'));
+  assert.equal(EMOJI_REGEX.test(views), false);
+});
+
 test('[FRONTEND] Catalogos: filtro e toggle Ativo/Inativo na tela de gestao', () => {
   const appJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/app.mjs'), 'utf8');
   assert.ok(appJs.includes('catalogStatusFilter'), 'Estado do filtro de status ausente');

@@ -62,6 +62,14 @@ import {
   mapMercadoPagoStatus,
   mapMercadoPagoMethod,
 } from './payments/mercadopago.mjs';
+import {
+  buildPixPayload,
+  validatePixKey,
+  validatePixAmount,
+  validatePixTxid,
+  deriveTxid,
+} from './payments/pix.mjs';
+import { encodeQr, qrToSvg } from './payments/qrcode.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_STATIC_DIR = path.resolve(__dirname, '..', 'frontend');
@@ -144,6 +152,27 @@ export function createApp({
   const paymentMode = payments.mode || process.env.PAYMENT_MODE || 'simulated';
   const mercadoPago = payments.mercadoPago || null;
   const webhookSecret = payments.webhookSecret ?? process.env.MP_WEBHOOK_SECRET ?? '';
+  const pixConfig = {
+    key: String(payments.pix?.key ?? process.env.PIX_KEY ?? '').trim(),
+    merchantName: payments.pix?.merchantName ?? process.env.PIX_MERCHANT_NAME ?? 'Doce Luz Velas',
+    merchantCity: payments.pix?.merchantCity ?? process.env.PIX_MERCHANT_CITY ?? 'Sao Paulo',
+  };
+  const pixEnabled = pixConfig.key !== '' && validatePixKey(pixConfig.key).ok;
+
+  function buildPixResponse({ amount, txid, description }) {
+    if (!pixEnabled) {
+      throw new HttpError(503, 'Pix nao configurado. Defina PIX_KEY no servidor.');
+    }
+    const payload = buildPixPayload({
+      key: pixConfig.key,
+      merchantName: pixConfig.merchantName,
+      merchantCity: pixConfig.merchantCity,
+      amount,
+      txid,
+      description,
+    });
+    return { payload, svg: qrToSvg(encodeQr(payload), { margin: 4 }), amount, txid };
+  }
   if (paymentMode === 'mercadopago' && !mercadoPago) {
     throw new Error('PAYMENT_MODE=mercadopago exige o cliente Mercado Pago configurado (MP_ACCESS_TOKEN).');
   }
@@ -505,7 +534,31 @@ export function createApp({
     deliveryMethods: ['RETIRADA', 'ENTREGA'],
     orderExpiryMinutes,
     policyVersion,
+    pixEnabled,
   }));
+
+  route('GET', '/api/store/orders/:id/pix', ({ req, params }) => {
+    const session = requireCustomer(req);
+    const order = resolvedStore.getStoreOrderForAccount(params.id, session.accountId);
+    if (!order) {
+      throw new HttpError(404, 'Pedido nao encontrado.');
+    }
+    if (!pixEnabled) {
+      throw new HttpError(503, 'Pix nao configurado. Defina PIX_KEY no servidor.');
+    }
+    if (order.status !== 'PENDENTE') {
+      throw new HttpError(409, 'Este pedido nao esta aguardando pagamento.');
+    }
+    const amountCheck = validatePixAmount(Number(order.total_amount).toFixed(2));
+    if (!amountCheck.ok) {
+      throw new HttpError(409, 'Valor do pedido invalido para Pix.');
+    }
+    return buildPixResponse({
+      amount: amountCheck.amount,
+      txid: deriveTxid(order.order_number),
+      description: `Pedido ${order.order_number}`,
+    });
+  });
 
   route('GET', '/api/store/orders', ({ req }) => {
     const session = requireCustomer(req);
@@ -567,6 +620,26 @@ export function createApp({
           ? { copyPaste: `00020126SIMULADO-DOCELUZ-${result.order.order_number}`, expiresInSeconds: 1800 }
           : null,
     };
+  });
+
+  /* Admin - Pix copia-e-cola e QR Code */
+  route('GET', '/api/pix', ({ req, query }) => {
+    requireAdmin(req);
+    const errors = [];
+    const amountCheck = validatePixAmount(query.get('amount'));
+    if (!amountCheck.ok) errors.push({ field: 'amount', message: amountCheck.error });
+    const rawTxid = query.get('txid');
+    let txid = '***';
+    if (rawTxid) {
+      const txCheck = validatePixTxid(rawTxid);
+      if (txCheck.ok) txid = txCheck.txid;
+      else errors.push({ field: 'txid', message: txCheck.error });
+    }
+    if (errors.length) {
+      throw new HttpError(400, 'Dados invalidos.', errors);
+    }
+    const description = String(query.get('description') || '').slice(0, 40);
+    return buildPixResponse({ amount: amountCheck.amount, txid, description });
   });
 
   /* Admin - Painel e Cadastros */
@@ -1129,10 +1202,11 @@ export function createApp({
         : Number.isInteger(err?.statusCode)
           ? err.statusCode
           : 500;
-      if (status >= 500) {
+      const exposeMessage = status < 500 || (err instanceof HttpError && status === 503);
+      if (!exposeMessage) {
         console.error(`[ERRO] ${req.method} ${pathname}: ${err?.stack || err}`);
       }
-      const payload = { error: status >= 500 ? 'Erro interno do servidor.' : err.message };
+      const payload = { error: exposeMessage ? err.message : 'Erro interno do servidor.' };
       if (Array.isArray(err?.errors)) payload.errors = err.errors;
       if (err?.code && err instanceof StoreError) payload.code = err.code;
       if (res.headersSent) return res.end();

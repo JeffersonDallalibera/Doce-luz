@@ -82,6 +82,7 @@ const ROUTE_RULES = [
   { method: 'GET', pattern: /^\/api\/dashboard$/, permission: 'dashboard.view' },
   { method: '*', pattern: /^\/api\/financial-entries(\/|$)/, permission: 'financial.manage' },
   { method: '*', pattern: /^\/api\/orders$/, permission: 'sales.manage' },
+  { method: 'GET', pattern: /^\/api\/pix$/, permission: 'sales.manage' },
   { method: 'DELETE', pattern: /^\/api\/customers\/[^/]+$/, permission: 'customers.delete' },
   { method: '*', pattern: /^\/api\/customers(\/|$)/, permission: 'customers.view' },
   { method: 'GET', pattern: /^\/api\/products(\/|$)/, permission: 'products.view' },

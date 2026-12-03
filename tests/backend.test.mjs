@@ -1294,6 +1294,88 @@ describe('[BACKEND] Tela Hoje por perfil', () => {
   });
 });
 
+describe('[BACKEND] Pix estatico (copia-e-cola e QR Code)', () => {
+  const PIX = { key: 'financeiro@doceluz.com.br', merchantName: 'Doce Luz Velas', merchantCity: 'Sao Paulo' };
+  const buyer = { name: 'Ana Pix', email: 'ana@cliente.com.br', phone: '(11) 97777-6666', password: 'AnaPix2026x' };
+  const other = { name: 'Beto Pix', email: 'beto@cliente.com.br', phone: '(11) 96666-5555', password: 'BetoPix2026x' };
+
+  async function setup(options) {
+    const ctx = await startServer(options);
+    const admin = (await ctx.call('POST', '/api/auth/login', { body: { email: ADMIN.email, password: ADMIN.password } })).json.token;
+    await ctx.call('POST', '/api/store/auth/register', { body: buyer });
+    await ctx.call('POST', '/api/store/auth/register', { body: other });
+    const t1 = (await ctx.call('POST', '/api/store/auth/login', { body: { email: buyer.email, password: buyer.password } })).json.token;
+    const t2 = (await ctx.call('POST', '/api/store/auth/login', { body: { email: other.email, password: other.password } })).json.token;
+    const slug = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs[0].slug;
+    const catalog = (await ctx.call('GET', `/api/public/catalogs/${slug}`)).json.catalog;
+    const created = await ctx.call('POST', '/api/store/orders', {
+      token: t1,
+      body: {
+        catalog_slug: catalog.slug,
+        payment_method: 'PIX',
+        delivery_method: 'RETIRADA',
+        items: [{ product_id: catalog.items[0].product_id, quantity: 1 }],
+      },
+    });
+    return { ctx, admin, t1, t2, order: created.json.order };
+  }
+
+  it('[OK] sem PIX_KEY o Pix fica desabilitado e os endpoints retornam 503', async () => {
+    const { ctx, admin, t1, order } = await setup({ payments: { pix: { key: '' } } });
+    try {
+      const cfg = await ctx.call('GET', '/api/store/config');
+      assert.equal(cfg.json.pixEnabled, false);
+      const a = await ctx.call('GET', '/api/pix?amount=10.50', { token: admin });
+      assert.equal(a.status, 503);
+      assert.match(a.json.error || a.json.message || a.text, /Pix/);
+      const c = await ctx.call('GET', `/api/store/orders/${order.id}/pix`, { token: t1 });
+      assert.equal(c.status, 503);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it('[OK] admin: 401 sem token, 400 para valor/txid invalidos e 200 com payload e SVG', async () => {
+    const { ctx, admin } = await setup({ payments: { pix: PIX } });
+    try {
+      assert.equal((await ctx.call('GET', '/api/store/config')).json.pixEnabled, true);
+      assert.equal((await ctx.call('GET', '/api/pix?amount=10.50')).status, 401);
+      assert.equal((await ctx.call('GET', '/api/pix?amount=0', { token: admin })).status, 400);
+      assert.equal((await ctx.call('GET', '/api/pix?amount=1000000', { token: admin })).status, 400);
+      assert.equal((await ctx.call('GET', '/api/pix?amount=10.505', { token: admin })).status, 400);
+      assert.equal((await ctx.call('GET', '/api/pix', { token: admin })).status, 400);
+      assert.equal((await ctx.call('GET', '/api/pix?amount=10.50&txid=PED-1', { token: admin })).status, 400);
+      const ok = await ctx.call('GET', '/api/pix?amount=10.50&txid=PED123&description=Teste', { token: admin });
+      assert.equal(ok.status, 200);
+      assert.match(ok.json.payload, /^000201/);
+      assert.ok(ok.json.payload.includes('540510.50'));
+      assert.match(ok.json.payload, /6304[0-9A-F]{4}$/);
+      assert.ok(ok.json.svg.startsWith('<svg'));
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it('[OK] cliente gera Pix do proprio pedido; de outro cliente 404; pedido pago 409', async () => {
+    const { ctx, t1, t2, order } = await setup({ payments: { pix: PIX } });
+    try {
+      assert.equal((await ctx.call('GET', `/api/store/orders/${order.id}/pix`)).status, 401);
+      assert.equal((await ctx.call('GET', `/api/store/orders/${order.id}/pix`, { token: t2 })).status, 404);
+      const mine = await ctx.call('GET', `/api/store/orders/${order.id}/pix`, { token: t1 });
+      assert.equal(mine.status, 200);
+      assert.ok(mine.json.payload.includes(`54${String(order.total_amount.toFixed(2)).length.toString().padStart(2, '0')}${order.total_amount.toFixed(2)}`));
+      assert.ok(mine.json.svg.includes('<path'));
+      await ctx.call('POST', `/api/store/orders/${order.id}/pay`, {
+        token: t1,
+        body: { method: 'PIX' },
+      });
+      assert.equal((await ctx.call('GET', `/api/store/orders/${order.id}/pix`, { token: t1 })).status, 409);
+    } finally {
+      await ctx.close();
+    }
+  });
+});
+
 describe('[BACKEND] Contato publico e vitrine sem dados internos', () => {
   const valid = { name: 'Maria Silva', email: 'maria@exemplo.com.br', message: 'Gostaria de um orcamento para lembrancinhas.', subject: 'ATACADO' };
   it('[OK] POST /api/public/contact grava CONTATO_SITE, honeypot e invalido', async () => {

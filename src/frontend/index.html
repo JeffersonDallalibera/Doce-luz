@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#B45309">
-  <meta name="description" content="Doce Luz - Sistema Web e Mobile-First para gestao de faturamento, custos, entradas, saidas, produtos, clientes e vitrine publica de catalogos.">
-  <title>Doce Luz | Gestao Financeira e Catalogos</title>
+  <meta name="description" content="Doce Luz Velas Aromaticas - Loja online de velas artesanais, catalogos sazonais, encomendas personalizadas e atendimento direto.">
+  <title>Doce Luz | Velas Aromaticas Artesanais - Loja Online e Catalogos</title>
   <link rel="icon" type="image/png" href="/assets/brand/favicon.png">
   <link rel="apple-touch-icon" href="/assets/brand/logo-doce-luz-icon-192.png">
   <link rel="manifest" href="/manifest.json">
@@ -128,6 +128,10 @@
         </a>
 
         <div class="topbar-actions">
+          <nav id="topbar-store-nav" class="topbar-store-nav hidden" aria-label="Navegacao da Loja Online">
+            <a href="#vitrine" class="topbar-store-nav__link" data-store-nav="vitrine">Loja</a>
+            <a href="#contato" class="topbar-store-nav__link" data-store-nav="contato">Contato</a>
+          </nav>
           <a href="#vitrine" id="topbar-vitrine-link" class="btn btn-outline btn-sm">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"></path>
@@ -136,6 +140,15 @@
             </svg>
             <span>Vitrine</span>
           </a>
+          <button type="button" id="topbar-cart-btn" class="btn btn-outline btn-sm topbar-cart-btn hidden" aria-label="Abrir sacola de compras">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"></path>
+              <path d="M3 6h18"></path>
+              <path d="M16 10a4 4 0 0 1-8 0"></path>
+            </svg>
+            <span class="hide-xs">Sacola</span>
+            <span id="topbar-cart-badge" class="topbar-cart-badge hidden">0</span>
+          </button>
           <a href="#conta" id="topbar-store-link" class="btn btn-secondary btn-sm hidden">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path>

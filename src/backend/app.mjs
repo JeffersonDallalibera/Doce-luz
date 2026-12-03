@@ -46,6 +46,7 @@ import {
   validateWhatsAppSellerInput,
   validateWhatsAppSimulateInput,
   validateAdminUserInput,
+  validatePublicContactInput,
 } from './security/validation.mjs';
 import {
   verifyMercadoPagoSignature,
@@ -156,7 +157,8 @@ export function createApp({
   const adminLoginLimiter = createRateLimiter(loginRateLimit);
   const customerAuthLimiter = createRateLimiter(loginRateLimit);
   const storeOrderLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 30 });
-  const passwordResetLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 5 });
+  const contactLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 5 });
+  const passwordResetLimiter =createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 5 });
   const staticRoot = path.resolve(staticDir);
   const assetsRoot = path.resolve(assetsDir);
   const uploadsRoot = path.resolve(uploadsDir);
@@ -307,6 +309,23 @@ export function createApp({
       throw new HttpError(404, 'Catalogo nao encontrado.');
     }
     return { catalog };
+  });
+
+  route('POST', '/api/public/contact', async ({ req, res }) => {
+    const ip = clientIp(req);
+    enforceRate(contactLimiter, `contact:${ip}`, res);
+    const result = validatePublicContactInput(await readJsonBody(req, 8 * 1024));
+    if (!result.spam) {
+      const data = assertValid(result);
+      Promise.resolve(resolvedMailer.notifyContactInquiry(data)).catch((err) => {
+        console.log(`[ERRO] Falha ao notificar contato do site: ${err?.message || err}`);
+      });
+    }
+    return {
+      __status: 201,
+      ok: true,
+      message: 'Recebemos sua mensagem. Responderemos em breve.',
+    };
   });
 
   /* Loja Online - Conta do Cliente */

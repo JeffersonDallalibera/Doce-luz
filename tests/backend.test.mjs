@@ -907,3 +907,59 @@ describe('[BACKEND] Gestao de Administradores (/api/admin-users)', () => {
     assert.equal(removed.json.deleted, true);
   });
 });
+
+describe('[BACKEND] Contato publico e vitrine sem dados internos', () => {
+  const valid = { name: 'Maria Silva', email: 'maria@exemplo.com.br', message: 'Gostaria de um orcamento para lembrancinhas.', subject: 'ATACADO' };
+  it('[OK] POST /api/public/contact grava CONTATO_SITE, honeypot e invalido', async () => {
+    const ctx = await startServer();
+    try {
+      const ok = await ctx.call('POST', '/api/public/contact', { body: valid });
+      assert.equal(ok.status, 201);
+      assert.equal(ok.json.ok, true);
+      await new Promise((r) => setTimeout(r, 20));
+      const mails = ctx.store.listNotifications({}).filter((n) => n.event_type === 'CONTATO_SITE');
+      assert.equal(mails.length, 1);
+      assert.equal(mails[0].recipient, 'pedidos@doceluzvelas.com.br');
+      assert.match(mails[0].subject, /Contato do site/);
+      const spam = await ctx.call('POST', '/api/public/contact', { body: { ...valid, website: 'x' } });
+      assert.equal(spam.status, 201);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(ctx.store.listNotifications({}).filter((n) => n.event_type === 'CONTATO_SITE').length, 1);
+      const bad = await ctx.call('POST', '/api/public/contact', { body: { ...valid, email: 'x' } });
+      assert.equal(bad.status, 400);
+    } finally {
+      await ctx.close();
+    }
+  });
+  it('[OK] contato excedendo o limite por IP retorna 429' , async () => {
+    const ctx = await startServer();
+    try {
+      const statuses = [];
+      for (let i = 0; i < 7; i += 1) {
+        statuses.push((await ctx.call('POST', '/api/public/contact', { body: valid })).status);
+      }
+      assert.equal(statuses[4], 201);
+      assert.equal(statuses.at(-1), 429);
+    } finally {
+      await ctx.close();
+    }
+  });
+  it('[OK] vitrine publica traz in_stock booleano sem stock_qty/cost_price', async () => {
+    const ctx = await startServer();
+    try {
+      const slug = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs[0].slug;
+      const items = (await ctx.call('GET', `/api/public/catalogs/${slug}`)).json.catalog.items;
+      assert.ok(items.length > 0);
+      for (const item of items) {
+        assert.equal(typeof item.in_stock, 'boolean');
+        assert.equal('stock_qty' in item, false);
+        assert.equal('cost_price' in item, false);
+      }
+      ctx.store.updateProduct(items[0].product_id, { stock_qty: 0 });
+      const after = (await ctx.call('GET', `/api/public/catalogs/${slug}`)).json.catalog.items;
+      assert.equal(after.find((i) => i.product_id === items[0].product_id).in_stock, false);
+    } finally {
+      await ctx.close();
+    }
+  });
+});

@@ -988,3 +988,31 @@ describe('[SECURITY] Permissoes das rotas Hoje e Pix', () => {
     assert.equal(canAccessRoute('OPERATOR', 'GET', '/api/financial-entries'), false);
   });
 });
+
+import { validatePublicContactInput } from '../src/backend/security/validation.mjs';
+
+describe('[SECURITY] validatePublicContactInput', () => {
+  const base = { name: 'Maria Silva', email: 'maria@exemplo.com.br', message: 'Gostaria de um orcamento para lembrancinhas.' };
+  test('[OK] payload valido aplica padroes', () => {
+    const r = validatePublicContactInput({ ...base, phone: '+55 (11) 99999-0000', subject: 'atacado' });
+    assert.equal(r.ok, true);
+    assert.equal(r.spam, false);
+    assert.equal(r.data.subject, 'ATACADO');
+    assert.equal(validatePublicContactInput(base).data.subject, 'OUTRO');
+    assert.equal(validatePublicContactInput(base).data.phone, null);
+  });
+  test('[OK] rejeita e-mail invalido, mensagem curta e subject invalido', () => {
+    assert.equal(validatePublicContactInput({ ...base, email: 'nao-e-email' }).ok, false);
+    assert.equal(validatePublicContactInput({ ...base, message: 'curta' }).ok, false);
+    assert.equal(validatePublicContactInput({ ...base, subject: 'HACK' }).ok, false);
+    assert.equal(validatePublicContactInput({ ...base, phone: 'abc' }).ok, false);
+  });
+  test('[OK] rejeita payload perigoso', () => {
+    assert.equal(validatePublicContactInput({ ...base, message: '<script>alert(1)</script> mensagem longa' }).ok, false);
+    assert.equal(validatePublicContactInput({ ...base, name: '<script>x</script>' }).ok, false);
+  });
+  test('[OK] honeypot website marca spam sem erro', () => {
+    const r = validatePublicContactInput({ ...base, website: 'http://spam.example' });
+    assert.deepEqual({ ok: r.ok, spam: r.spam, data: r.data }, { ok: true, spam: true, data: null });
+  });
+});

@@ -1586,3 +1586,74 @@ export function validateAdminUserInput(body, { partial = false } = {}) {
   if (errors.length > 0) return { ok: false, errors: [...new Set(errors)] };
   return { ok: true, data, errors: [] };
 }
+
+const CONTACT_SUBJECTS = new Set(['DUVIDA', 'ENCOMENDA_EVENTO', 'ATACADO', 'PEDIDO', 'OUTRO']);
+
+/**
+ * Valida formulario publico de contato / orcamento da loja online.
+ * @param {unknown} body
+ */
+export function validatePublicContactInput(body) {
+  if (!isPlainObject(body)) {
+    return { ok: false, errors: ['Payload JSON invalido: esperado um objeto.'] };
+  }
+
+  // Honeypot anti-spam: bots que preenchem campo oculto 'website' sao descartados silenciosamente
+  const honeypot = typeof body.website === 'string' ? body.website.trim() : '';
+  if (honeypot.length > 0) {
+    return { ok: true, data: null, errors: [], spam: true };
+  }
+
+  const errors = [];
+  const data = {};
+
+  const name = typeof body.name === 'string' ? sanitizeText(body.name, 120) : '';
+  if (typeof body.name === 'string' && hasDangerousPayload(body.name)) {
+    errors.push("O campo 'name' contem conteudo nao permitido.");
+  } else if (name.length < 2) {
+    errors.push("O campo 'name' deve ter pelo menos 2 caracteres.");
+  } else {
+    data.name = name;
+  }
+
+  const email = typeof body.email === 'string' ? sanitizeText(body.email, 160).toLowerCase() : '';
+  if (!email || !EMAIL_PATTERN.test(email)) {
+    errors.push("O campo 'email' deve ser um endereco de e-mail valido.");
+  } else {
+    data.email = email;
+  }
+
+  if (body.phone !== undefined && body.phone !== null && String(body.phone).trim() !== '') {
+    const phone = sanitizeText(String(body.phone), 30);
+    if (!/^[0-9+()\-\s]{8,30}$/.test(phone)) {
+      errors.push("O campo 'phone' deve ter de 8 a 30 caracteres (digitos, espaco, +, -, parenteses).");
+    } else {
+      data.phone = phone;
+    }
+  } else {
+    data.phone = null;
+  }
+
+  if (body.subject !== undefined && body.subject !== null && String(body.subject).trim() !== '') {
+    const subj = sanitizeText(String(body.subject), 32).toUpperCase();
+    if (CONTACT_SUBJECTS.has(subj)) {
+      data.subject = subj;
+    } else {
+      errors.push("O campo 'subject' e invalido.");
+    }
+  } else {
+    data.subject = 'OUTRO';
+  }
+
+  const message = typeof body.message === 'string' ? sanitizeMultilineText(body.message, 2000) : '';
+  if (typeof body.message === 'string' && hasDangerousPayload(body.message)) {
+    errors.push("O campo 'message' contem conteudo nao permitido.");
+  } else if (message.length < 10) {
+    errors.push("O campo 'message' deve ter pelo menos 10 caracteres.");
+  } else {
+    data.message = message;
+  }
+
+  if (errors.length > 0) return { ok: false, errors: [...new Set(errors)], spam: false };
+  return { ok: true, data, errors: [], spam: false };
+}

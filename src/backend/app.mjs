@@ -126,6 +126,15 @@ function assertValid(result) {
  * Fabrica da aplicacao HTTP (API REST + Loja Online + arquivos estaticos).
  * @param {{ store?: object, authSecret?: string, adminSeed?: object, tokenTtlSeconds?: number, staticDir?: string, mailer?: object, mail?: { mode?: string, notifyEmail?: string, transport?: Function, logger?: object }, publicBaseUrl?: string, loginRateLimit?: { windowMs?: number, maxRequests?: number } }} [options]
  */
+/**
+ * Normaliza a URL publica usada em links de e-mail e retorno de pagamento:
+ * remove espacos e barras finais (https://site.com.br/ -> https://site.com.br),
+ * evitando links como https://site.com.br//#conta.
+ */
+export function normalizePublicBaseUrl(value) {
+  return String(value || '').trim().replace(/\/+$/, '');
+}
+
 export function createApp({
   store,
   authSecret,
@@ -146,6 +155,7 @@ export function createApp({
   trustProxyHops = process.env.TRUST_PROXY_HOPS,
   nodeEnv = process.env.NODE_ENV,
 } = {}) {
+  publicBaseUrl = normalizePublicBaseUrl(publicBaseUrl);
   const isProduction = nodeEnv === 'production';
   const proxyHops = parseTrustProxyHops(trustProxyHops);
   const clientIp = (req) => getClientIp(req, proxyHops);

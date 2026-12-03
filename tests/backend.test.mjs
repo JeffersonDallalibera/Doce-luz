@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHmac } from 'node:crypto';
 
-import { createApp } from '../src/backend/app.mjs';
+import { createApp, normalizePublicBaseUrl } from '../src/backend/app.mjs';
 import { createMemoryStore, businessTodayIso, isCatalogExpired, isCatalogLive } from '../src/backend/store.mjs';
 
 const ADMIN = { email: 'admin@teste.com.br', password: 'Admin@Teste2026', name: 'Admin Teste' };
@@ -1158,6 +1158,22 @@ describe('[BACKEND] Gestao de Administradores (/api/admin-users)', () => {
     const removed = await ctx.call('DELETE', `/api/admin-users/${created.json.admin.id}`, { token: adminToken });
     assert.equal(removed.status, 200);
     assert.equal(removed.json.deleted, true);
+  });
+});
+
+describe('[BACKEND] URL publica para links de e-mail', () => {
+  it('[OK] remove barra final e espacos da PUBLIC_BASE_URL', () => {
+    assert.equal(normalizePublicBaseUrl('https://doceluzvelas.com.br/'), 'https://doceluzvelas.com.br');
+    assert.equal(normalizePublicBaseUrl(' https://doceluzvelas.com.br// '), 'https://doceluzvelas.com.br');
+    assert.equal(normalizePublicBaseUrl('https://doceluzvelas.com.br'), 'https://doceluzvelas.com.br');
+    assert.equal(normalizePublicBaseUrl(undefined), '');
+    const app = createApp({
+      store: createMemoryStore({ adminSeed: ADMIN }),
+      authSecret: SECRET,
+      mail: { mode: 'outbox' },
+      publicBaseUrl: 'https://doceluzvelas.com.br/',
+    });
+    assert.equal(app.config.publicBaseUrl, 'https://doceluzvelas.com.br');
   });
 });
 

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createHmac } from 'node:crypto';
 
 import { createApp } from '../src/backend/app.mjs';
-import { createMemoryStore } from '../src/backend/store.mjs';
+import { createMemoryStore, businessTodayIso, isCatalogExpired, isCatalogLive } from '../src/backend/store.mjs';
 
 const ADMIN = { email: 'admin@teste.com.br', password: 'Admin@Teste2026', name: 'Admin Teste' };
 const SECRET = 'segredo-backend-testes-doce-luz-0123456789abcdef';
@@ -147,6 +147,61 @@ describe('[BACKEND] API REST Admin', () => {
     assert.equal(detail.text.includes('cost_price'), false);
     const missing = await ctx.call('GET', '/api/public/catalogs/nao-existe');
     assert.equal(missing.status, 404);
+  });
+
+  it('[OK] ativar/desativar catalogo via PUT parcial controla a vitrine sem alterar demais campos', async () => {
+    const pub = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs[0];
+    const before = (await ctx.call('GET', `/api/catalogs/${pub.id}`, { token })).json.catalog;
+    assert.equal(before.is_published, true);
+
+    const off = await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { is_published: false } });
+    assert.equal(off.status, 200);
+    assert.equal(off.json.catalog.is_published, false);
+    assert.equal(off.json.catalog.title, before.title);
+    assert.equal(off.json.catalog.slug, before.slug);
+    assert.equal(off.json.catalog.items.length, before.items.length);
+
+    const listOff = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs;
+    assert.equal(listOff.some((c) => c.slug === pub.slug), false);
+    assert.equal((await ctx.call('GET', `/api/public/catalogs/${pub.slug}`)).status, 404);
+
+    const invalid = await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { is_published: 'sim' } });
+    assert.equal(invalid.status, 400);
+
+    const on = await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { is_published: true } });
+    assert.equal(on.json.catalog.is_published, true);
+    assert.equal((await ctx.call('GET', `/api/public/catalogs/${pub.slug}`)).status, 200);
+  });
+
+  it('[OK] catalogo com valid_until vencida sai da vitrine automaticamente e volta ao renovar a data', async () => {
+    const pub = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs[0];
+    const today = businessTodayIso();
+    const yesterday = businessTodayIso(new Date(Date.now() - 24 * 60 * 60 * 1000));
+
+    const expired = await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { valid_until: yesterday } });
+    assert.equal(expired.status, 200);
+    assert.equal(expired.json.catalog.is_published, true);
+    assert.equal(expired.json.catalog.is_expired, true);
+    const list = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs;
+    assert.equal(list.some((c) => c.slug === pub.slug), false);
+    assert.equal((await ctx.call('GET', `/api/public/catalogs/${pub.slug}`)).status, 404);
+
+    const renewed = await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { valid_until: today } });
+    assert.equal(renewed.json.catalog.is_expired, false);
+    assert.equal((await ctx.call('GET', `/api/public/catalogs/${pub.slug}`)).status, 200);
+
+    await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { valid_until: pub.valid_until ?? null } });
+  });
+
+  it('[OK] regras de validade do catalogo (isCatalogExpired / isCatalogLive)', () => {
+    const today = '2026-12-02';
+    assert.equal(isCatalogExpired({ valid_until: null }, today), false);
+    assert.equal(isCatalogExpired({ valid_until: '2026-12-02' }, today), false);
+    assert.equal(isCatalogExpired({ valid_until: '2026-12-01' }, today), true);
+    assert.equal(isCatalogLive({ is_published: true, valid_until: '2026-12-01' }, today), false);
+    assert.equal(isCatalogLive({ is_published: false, valid_until: null }, today), false);
+    assert.equal(isCatalogLive({ is_published: true, valid_until: '2027-01-01' }, today), true);
+    assert.equal(businessTodayIso(new Date('2026-12-03T02:30:00Z')), '2026-12-02');
   });
 
   it('[OK] serve arquivos estaticos e bloqueia path traversal', async () => {
@@ -1235,6 +1290,62 @@ describe('[BACKEND] Tela Hoje por perfil', () => {
       assert.equal(admin.admin.views[0], 'hoje');
     } finally {
       ctx.close();
+    }
+  });
+});
+
+describe('[BACKEND] Contato publico e vitrine sem dados internos', () => {
+  const valid = { name: 'Maria Silva', email: 'maria@exemplo.com.br', message: 'Gostaria de um orcamento para lembrancinhas.', subject: 'ATACADO' };
+  it('[OK] POST /api/public/contact grava CONTATO_SITE, honeypot e invalido', async () => {
+    const ctx = await startServer();
+    try {
+      const ok = await ctx.call('POST', '/api/public/contact', { body: valid });
+      assert.equal(ok.status, 201);
+      assert.equal(ok.json.ok, true);
+      await new Promise((r) => setTimeout(r, 20));
+      const mails = ctx.store.listNotifications({}).filter((n) => n.event_type === 'CONTATO_SITE');
+      assert.equal(mails.length, 1);
+      assert.equal(mails[0].recipient, 'pedidos@doceluzvelas.com.br');
+      assert.match(mails[0].subject, /Contato do site/);
+      const spam = await ctx.call('POST', '/api/public/contact', { body: { ...valid, website: 'x' } });
+      assert.equal(spam.status, 201);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(ctx.store.listNotifications({}).filter((n) => n.event_type === 'CONTATO_SITE').length, 1);
+      const bad = await ctx.call('POST', '/api/public/contact', { body: { ...valid, email: 'x' } });
+      assert.equal(bad.status, 400);
+    } finally {
+      await ctx.close();
+    }
+  });
+  it('[OK] contato excedendo o limite por IP retorna 429' , async () => {
+    const ctx = await startServer();
+    try {
+      const statuses = [];
+      for (let i = 0; i < 7; i += 1) {
+        statuses.push((await ctx.call('POST', '/api/public/contact', { body: valid })).status);
+      }
+      assert.equal(statuses[4], 201);
+      assert.equal(statuses.at(-1), 429);
+    } finally {
+      await ctx.close();
+    }
+  });
+  it('[OK] vitrine publica traz in_stock booleano sem stock_qty/cost_price', async () => {
+    const ctx = await startServer();
+    try {
+      const slug = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs[0].slug;
+      const items = (await ctx.call('GET', `/api/public/catalogs/${slug}`)).json.catalog.items;
+      assert.ok(items.length > 0);
+      for (const item of items) {
+        assert.equal(typeof item.in_stock, 'boolean');
+        assert.equal('stock_qty' in item, false);
+        assert.equal('cost_price' in item, false);
+      }
+      ctx.store.updateProduct(items[0].product_id, { stock_qty: 0 });
+      const after = (await ctx.call('GET', `/api/public/catalogs/${slug}`)).json.catalog.items;
+      assert.equal(after.find((i) => i.product_id === items[0].product_id).in_stock, false);
+    } finally {
+      await ctx.close();
     }
   });
 });

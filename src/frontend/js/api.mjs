@@ -5,6 +5,8 @@
  * Sessao do cliente da Loja Online fica isolada em "doceluz_customer_token".
  */
 
+import { prepareHighQualityUpload } from './image-upload.mjs';
+
 export const TOKEN_STORAGE_KEY = 'doceluz_admin_token';
 export const ADMIN_USER_STORAGE_KEY = 'doceluz_admin_user';
 export const CUSTOMER_TOKEN_STORAGE_KEY = 'doceluz_customer_token';
@@ -413,6 +415,10 @@ export async function getPublicCatalogs() {
   return request('/api/public/catalogs', { method: 'GET', auth: false });
 }
 
+export async function sendPublicContact(payload) {
+  return request('/api/public/contact', { method: 'POST', body: payload, auth: false });
+}
+
 export async function getPublicCatalogBySlug(slug) {
   return request(`/api/public/catalogs/${encodeURIComponent(slug)}`, {
     method: 'GET',
@@ -570,7 +576,21 @@ export async function cancelAdminStoreOrder(id, reason) {
 
 /* --- Upload de Imagens e Exportacao do Catalogo (Somente Admin) --- */
 
-export async function uploadProductImage(file) {
+export async function uploadProductImage(originalFile) {
+  let file = originalFile;
+  let upload = null;
+  try {
+    const prepared = await prepareHighQualityUpload(originalFile);
+    file = prepared.file;
+    upload = {
+      width: prepared.width,
+      height: prepared.height,
+      wasOptimized: prepared.wasOptimized,
+      lowResWarning: prepared.lowResWarning,
+    };
+  } catch (error) {
+    console.warn('[WARN] Falha ao otimizar imagem; enviando original.', error);
+  }
   const token = getToken();
   const headers = {
     Accept: 'application/json',
@@ -593,6 +613,9 @@ export async function uploadProductImage(file) {
   if (!response.ok) {
     const detailed = Array.isArray(payload?.errors) ? payload.errors.join(' ') : '';
     throw new ApiError(payload?.error || detailed || `Falha ao enviar imagem (${response.status})`, response.status, payload);
+  }
+  if (upload && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    return { ...payload, upload };
   }
   return payload;
 }
@@ -743,6 +766,7 @@ export const api = {
   updateCatalog,
   deleteCatalog,
   getPublicCatalogs,
+  sendPublicContact,
   getPublicCatalogBySlug,
   getCustomerToken,
   getStoredCustomer,

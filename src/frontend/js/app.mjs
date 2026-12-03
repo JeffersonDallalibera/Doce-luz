@@ -247,6 +247,7 @@ const state = {
   customers: [],
 
   catalogs: [],
+  catalogStatusFilter: 'todos',
 
   vitrineCatalogs: [],
   vitrineActiveCatalog: null,
@@ -2500,12 +2501,39 @@ function paintCatalogsView() {
   const main = qs('#main-view');
   if (!main) return;
 
+  const statusFilter = state.catalogStatusFilter || 'todos';
+  const activeCount = state.catalogs.filter((c) => c.is_published === true).length;
+  const inactiveCount = state.catalogs.length - activeCount;
+  const visibleCatalogs = state.catalogs.filter((c) => {
+    if (statusFilter === 'ativos') return c.is_published === true;
+    if (statusFilter === 'inativos') return c.is_published !== true;
+    return true;
+  });
+  const statusTabs = [
+    { id: 'todos', label: `Todos (${state.catalogs.length})` },
+    { id: 'ativos', label: `Ativos (${activeCount})` },
+    { id: 'inativos', label: `Inativos (${inactiveCount})` },
+  ];
+  const filterHtml =
+    state.catalogs.length === 0
+      ? ''
+      : `
+      <div class="tabs-scroll" role="tablist" aria-label="Filtrar catalogos por status">
+        ${statusTabs
+          .map(
+            (t) => `<button type="button" role="tab" aria-selected="${statusFilter === t.id}" class="tab-chip ${statusFilter === t.id ? 'active' : ''}" data-cat-status-filter="${t.id}">${t.label}</button>`
+          )
+          .join('')}
+      </div>`;
+
   const listHtml =
     state.catalogs.length === 0
       ? `<div class="empty-state"><p>Nenhum catalogo cadastrado. Crie seu primeiro catalogo digital para compartilhar na Vitrine Publica!</p></div>`
+      : visibleCatalogs.length === 0
+      ? `<div class="empty-state"><p>Nenhum catalogo ${statusFilter === 'ativos' ? 'ativo' : 'inativo'} no momento.</p></div>`
       : `
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1rem;">
-        ${state.catalogs
+        ${visibleCatalogs
           .map((cat) => {
             const count =
               cat.item_count ??
@@ -2518,7 +2546,7 @@ function paintCatalogsView() {
                 <div>
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.45rem;">
                     <span class="badge ${cat.is_published ? 'badge-income' : 'badge-neutral'}">
-                      [${cat.is_published ? 'PUBLICADO' : 'RASCUNHO'}]
+                      [${cat.is_published ? 'ATIVO' : 'INATIVO'}]
                     </span>
                     <span style="font-size:0.8rem;color:var(--text-muted);">
                       ${cat.valid_until ? `Valido ate ${escapeHtml(formatDateBR(cat.valid_until))}` : 'Sem expiracao'}
@@ -2544,6 +2572,7 @@ function paintCatalogsView() {
                   <button type="button" class="btn btn-secondary btn-sm" data-cat-images="${escapeHtml(cat.id)}">Imagens</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-export-cat-pdf="${escapeHtml(cat.id)}" data-export-cat-slug="${escapeHtml(cat.slug)}">Exportar PDF</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-copy-cat-link="${escapeHtml(cat.slug)}">Copiar Link</button>
+                  <button type="button" class="btn ${cat.is_published ? 'btn-outline' : 'btn-primary'} btn-sm" data-toggle-cat="${escapeHtml(cat.id)}" data-toggle-cat-next="${cat.is_published ? 'false' : 'true'}" aria-label="${cat.is_published ? 'Desativar' : 'Ativar'} catalogo ${escapeHtml(cat.title)}">${cat.is_published ? 'Desativar' : 'Ativar'}</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-edit-cat="${escapeHtml(cat.id)}">Editar</button>
                   <button type="button" class="btn btn-danger btn-sm" data-del-cat="${escapeHtml(cat.id)}">Excluir</button>
                 </div>
@@ -2567,8 +2596,37 @@ function paintCatalogsView() {
       </div>
     </div>
 
+    ${filterHtml}
     ${listHtml}
   `;
+
+  qsa('[data-cat-status-filter]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.catalogStatusFilter = btn.getAttribute('data-cat-status-filter') || 'todos';
+      paintCatalogsView();
+    });
+  });
+
+  qsa('[data-toggle-cat]', main).forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-toggle-cat');
+      const next = btn.getAttribute('data-toggle-cat-next') === 'true';
+      btn.disabled = true;
+      try {
+        await api.updateCatalog(id, { is_published: next });
+        const cat = state.catalogs.find((x) => String(x.id) === String(id));
+        if (cat) cat.is_published = next;
+        showToast(
+          next ? 'Catalogo ativado: visivel na Vitrine Publica.' : 'Catalogo desativado: oculto da Vitrine Publica.',
+          'success'
+        );
+        paintCatalogsView();
+      } catch (err) {
+        showToast(`Erro ao alterar status do catalogo: ${err.message}`, 'error');
+        btn.disabled = false;
+      }
+    });
+  });
 
   qs('#btn-export-all-pdf', main)?.addEventListener('click', () => {
     triggerAdminCatalogExport({ catalogId: null, format: 'html', slugName: 'catalogo-completo-doce-luz' });
@@ -2776,7 +2834,7 @@ function openCatalogModal(catalog = null) {
 
       <label class="checkbox-row">
         <input type="checkbox" id="cat-published" ${catalog?.is_published !== false ? 'checked' : ''}>
-        <span>Publicar imediatamente na Vitrine Publica (#vitrine)</span>
+        <span>Catalogo ativo (visivel na Vitrine Publica #vitrine)</span>
       </label>
 
       <div>

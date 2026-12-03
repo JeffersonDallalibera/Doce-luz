@@ -529,3 +529,12 @@ test('[FRONTEND] Auditoria estrita ZERO EMOJIS em todos os arquivos de src/front
     );
   }
 });
+
+test('[FRONTEND] Catalogos: filtro e toggle Ativo/Inativo na tela de gestao', () => {
+  const appJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js/app.mjs'), 'utf8');
+  assert.ok(appJs.includes('catalogStatusFilter'), 'Estado do filtro de status ausente');
+  assert.ok(appJs.includes('data-cat-status-filter'), 'Chips de filtro Todos/Ativos/Inativos ausentes');
+  assert.ok(appJs.includes('data-toggle-cat'), 'Botao Ativar/Desativar ausente');
+  assert.ok(appJs.includes("'ATIVO' : 'INATIVO'"), 'Badge ATIVO/INATIVO ausente');
+  assert.ok(appJs.includes('updateCatalog(id, { is_published: next })'), 'Toggle deve usar PUT parcial');
+});

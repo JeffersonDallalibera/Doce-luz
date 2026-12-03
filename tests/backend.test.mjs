@@ -127,6 +127,30 @@ describe('[BACKEND] API REST Admin', () => {
     assert.equal(missing.status, 404);
   });
 
+  it('[OK] ativar/desativar catalogo via PUT parcial controla a vitrine sem alterar demais campos', async () => {
+    const pub = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs[0];
+    const before = (await ctx.call('GET', `/api/catalogs/${pub.id}`, { token })).json.catalog;
+    assert.equal(before.is_published, true);
+
+    const off = await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { is_published: false } });
+    assert.equal(off.status, 200);
+    assert.equal(off.json.catalog.is_published, false);
+    assert.equal(off.json.catalog.title, before.title);
+    assert.equal(off.json.catalog.slug, before.slug);
+    assert.equal(off.json.catalog.items.length, before.items.length);
+
+    const listOff = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs;
+    assert.equal(listOff.some((c) => c.slug === pub.slug), false);
+    assert.equal((await ctx.call('GET', `/api/public/catalogs/${pub.slug}`)).status, 404);
+
+    const invalid = await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { is_published: 'sim' } });
+    assert.equal(invalid.status, 400);
+
+    const on = await ctx.call('PUT', `/api/catalogs/${pub.id}`, { token, body: { is_published: true } });
+    assert.equal(on.json.catalog.is_published, true);
+    assert.equal((await ctx.call('GET', `/api/public/catalogs/${pub.slug}`)).status, 200);
+  });
+
   it('[OK] serve arquivos estaticos e bloqueia path traversal', async () => {
     const index = await ctx.call('GET', '/');
     assert.equal(index.status, 200);

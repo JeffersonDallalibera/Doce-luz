@@ -15,6 +15,15 @@ import {
 import { createWhatsAppService } from './whatsapp/service.mjs';
 import { signToken } from './security/crypto.mjs';
 import {
+  ROLE_LABELS,
+  buildPermissionMatrix,
+  canAccessRoute,
+  listRolePermissions,
+  listRoleViews,
+  normalizeAdminRole,
+  roleHasPermission,
+} from './security/permissions.mjs';
+import {
   applySecurityHeaders,
   createRateLimiter,
   requireAdminAuth,
@@ -46,12 +55,21 @@ import {
   validateWhatsAppSellerInput,
   validateWhatsAppSimulateInput,
   validateAdminUserInput,
+  validatePublicContactInput,
 } from './security/validation.mjs';
 import {
   verifyMercadoPagoSignature,
   mapMercadoPagoStatus,
   mapMercadoPagoMethod,
 } from './payments/mercadopago.mjs';
+import {
+  buildPixPayload,
+  validatePixKey,
+  validatePixAmount,
+  validatePixTxid,
+  deriveTxid,
+} from './payments/pix.mjs';
+import { encodeQr, qrToSvg } from './payments/qrcode.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_STATIC_DIR = path.resolve(__dirname, '..', 'frontend');
@@ -144,6 +162,27 @@ export function createApp({
   const paymentMode = payments.mode || process.env.PAYMENT_MODE || 'simulated';
   const mercadoPago = payments.mercadoPago || null;
   const webhookSecret = payments.webhookSecret ?? process.env.MP_WEBHOOK_SECRET ?? '';
+  const pixConfig = {
+    key: String(payments.pix?.key ?? process.env.PIX_KEY ?? '').trim(),
+    merchantName: payments.pix?.merchantName ?? process.env.PIX_MERCHANT_NAME ?? 'Doce Luz Velas',
+    merchantCity: payments.pix?.merchantCity ?? process.env.PIX_MERCHANT_CITY ?? 'Sao Paulo',
+  };
+  const pixEnabled = pixConfig.key !== '' && validatePixKey(pixConfig.key).ok;
+
+  function buildPixResponse({ amount, txid, description }) {
+    if (!pixEnabled) {
+      throw new HttpError(503, 'Pix nao configurado. Defina PIX_KEY no servidor.');
+    }
+    const payload = buildPixPayload({
+      key: pixConfig.key,
+      merchantName: pixConfig.merchantName,
+      merchantCity: pixConfig.merchantCity,
+      amount,
+      txid,
+      description,
+    });
+    return { payload, svg: qrToSvg(encodeQr(payload), { margin: 4 }), amount, txid };
+  }
   if (paymentMode === 'mercadopago' && !mercadoPago) {
     throw new Error('PAYMENT_MODE=mercadopago exige o cliente Mercado Pago configurado (MP_ACCESS_TOKEN).');
   }
@@ -166,7 +205,9 @@ export function createApp({
   const adminLoginLimiter = createRateLimiter(loginRateLimit);
   const customerAuthLimiter = createRateLimiter(loginRateLimit);
   const storeOrderLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 30 });
+  const contactLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 5 });
   const passwordResetLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 5 });
+  const passwordResetEmailLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, maxRequests: 3 });
   const staticRoot = path.resolve(staticDir);
   const assetsRoot = path.resolve(assetsDir);
   const uploadsRoot = path.resolve(uploadsDir);
@@ -196,12 +237,57 @@ export function createApp({
   });
   const whatsappWebhookLimiter = createRateLimiter({ windowMs: 60 * 1000, maxRequests: 120 });
 
+  /**
+   * Autentica a equipe e aplica o controle de acesso por perfil (security/permissions.mjs).
+   * O perfil e o status vem SEMPRE do cadastro atual, nao do token: conta desativada,
+   * removida, rebaixada ou com senha trocada perde o acesso na hora.
+   */
   function requireAdmin(req) {
     const auth = requireAdminAuth(req, secret);
     if (!auth.authenticated) {
       throw new HttpError(auth.status, auth.error);
     }
-    return { admin: auth.admin, actor: { adminId: auth.admin.id, ipAddress: clientIp(req) } };
+    // Fail-closed: sem id ou sem iat nao ha como conferir a conta atual nem a revogacao.
+    if (!auth.admin.id || typeof auth.issuedAt !== 'number') {
+      throw new HttpError(401, 'Token de autenticacao invalido ou expirado.');
+    }
+    const fresh = resolvedStore.getAdminById(auth.admin.id);
+    if (!fresh || fresh.is_active === false) {
+      throw new HttpError(401, 'Conta administrativa nao encontrada ou desativada.');
+    }
+    // iat tem resolucao de segundos: token emitido no mesmo segundo da troca ainda vale.
+    const changedAt = fresh.password_changed_at ? Date.parse(fresh.password_changed_at) : NaN;
+    if (Number.isFinite(changedAt) && auth.issuedAt * 1000 + 999 < changedAt) {
+      throw new HttpError(401, 'Sessao encerrada apos troca de senha. Entre novamente.');
+    }
+    const admin = { id: fresh.id, name: fresh.name, email: fresh.email, role: fresh.role };
+    const role = normalizeAdminRole(admin.role);
+    if (!role) {
+      throw new HttpError(403, 'Perfil de acesso invalido. Fale com o administrador.');
+    }
+    let pathname = '/';
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
+      pathname = '/';
+    }
+    if (!canAccessRoute(role, req.method || 'GET', pathname)) {
+      throw new HttpError(403, 'Seu perfil de acesso nao permite esta operacao.');
+    }
+    return { admin: { ...admin, role }, actor: { adminId: admin.id, ipAddress: clientIp(req) } };
+  }
+
+  function describeAdminAccess(admin) {
+    const role = normalizeAdminRole(admin.role) || 'ADMIN';
+    return {
+      id: admin.id,
+      name: admin.name,
+      email: admin.email,
+      role,
+      role_label: ROLE_LABELS[role],
+      permissions: listRolePermissions(role),
+      views: listRoleViews(role),
+    };
   }
 
   function requireCustomer(req) {
@@ -288,7 +374,38 @@ export function createApp({
     const publicAdmin = { id: admin.id, name: admin.name, email: admin.email, role: admin.role };
     const token = signToken({ sub: admin.id, admin: publicAdmin }, secret, tokenTtlSeconds);
     res.setHeader('Set-Cookie', buildAuthCookie(token, tokenTtlSeconds));
-    return { token, admin: publicAdmin, expiresIn: tokenTtlSeconds };
+    return { token, admin: describeAdminAccess(publicAdmin), expiresIn: tokenTtlSeconds };
+  });
+
+  /* Equipe - Recuperacao de senha por e-mail (resposta neutra para nao revelar contas) */
+  route('POST', '/api/auth/forgot-password', async ({ req, res }) => {
+    const ip = clientIp(req);
+    enforceRate(passwordResetLimiter, `admin-reset:${ip}`, res);
+    const data = assertValid(validatePasswordResetRequestInput(await readJsonBody(req, 4 * 1024)));
+    // Limite por e-mail (alem do por IP) contra inundacao da caixa da vitima; estouro e silencioso.
+    const perEmail = passwordResetEmailLimiter.check(`admin:${data.email}`);
+    const result = perEmail.allowed
+      ? resolvedStore.createAdminPasswordResetToken(data.email, { ipAddress: ip, ttlMinutes: 30 })
+      : null;
+    if (result) {
+      // Sem await: o tempo de resposta nao pode revelar se a conta existe.
+      resolvedMailer
+        .notifyAdminPasswordReset(result.admin, result.token, { ttlMinutes: 30 })
+        .catch((err) => console.error(`[ERRO] Falha ao enviar recuperacao de senha: ${err?.message || err}`));
+    }
+    return {
+      ok: true,
+      message: 'Se o e-mail pertencer a equipe, enviaremos um link para redefinir a senha.',
+    };
+  });
+
+  route('POST', '/api/auth/reset-password', async ({ req, res }) => {
+    const ip = clientIp(req);
+    enforceRate(passwordResetLimiter, `admin-reset-confirm:${ip}`, res);
+    const data = assertValid(validatePasswordResetConfirmInput(await readJsonBody(req, 4 * 1024)));
+    resolvedStore.resetAdminPasswordWithToken(data.token, data.password, { ipAddress: ip });
+    res.setHeader('Set-Cookie', buildLogoutCookie());
+    return { ok: true, message: 'Senha redefinida. Entre com a nova senha.' };
   });
 
   route('POST', '/api/auth/logout', ({ res }) => {
@@ -298,15 +415,12 @@ export function createApp({
 
   route('GET', '/api/auth/me', ({ req }) => {
     const { admin } = requireAdmin(req);
-    const fresh = admin.id ? resolvedStore.getAdminById(admin.id) : null;
-    if (admin.id && (!fresh || fresh.is_active === false)) {
-      throw new HttpError(401, 'Conta administrativa nao encontrada ou desativada.');
-    }
-    return {
-      admin: fresh
-        ? { id: fresh.id, name: fresh.name, email: fresh.email, role: fresh.role }
-        : admin,
-    };
+    return { admin: describeAdminAccess(admin) };
+  });
+
+  route('GET', '/api/admin/permissions', ({ req }) => {
+    requireAdmin(req);
+    return buildPermissionMatrix();
   });
 
   /* Vitrine Publica */
@@ -317,6 +431,23 @@ export function createApp({
       throw new HttpError(404, 'Catalogo nao encontrado.');
     }
     return { catalog };
+  });
+
+  route('POST', '/api/public/contact', async ({ req, res }) => {
+    const ip = clientIp(req);
+    enforceRate(contactLimiter, `contact:${ip}`, res);
+    const result = validatePublicContactInput(await readJsonBody(req, 8 * 1024));
+    if (!result.spam) {
+      const data = assertValid(result);
+      Promise.resolve(resolvedMailer.notifyContactInquiry(data)).catch((err) => {
+        console.log(`[ERRO] Falha ao notificar contato do site: ${err?.message || err}`);
+      });
+    }
+    return {
+      __status: 201,
+      ok: true,
+      message: 'Recebemos sua mensagem. Responderemos em breve.',
+    };
   });
 
   /* Loja Online - Conta do Cliente */
@@ -367,9 +498,13 @@ export function createApp({
     const ip = clientIp(req);
     enforceRate(passwordResetLimiter, `reset:${ip}`, res);
     const data = assertValid(validatePasswordResetRequestInput(await readJsonBody(req, 4 * 1024)));
-    const result = resolvedStore.createPasswordResetToken(data.email, { ipAddress: ip });
+    const perEmail = passwordResetEmailLimiter.check(`store:${data.email}`);
+    const result = perEmail.allowed ? resolvedStore.createPasswordResetToken(data.email, { ipAddress: ip }) : null;
     if (result) {
-      await resolvedMailer.notifyPasswordReset(result.session, result.token, { ttlMinutes: 60 });
+      // Sem await: o tempo de resposta nao pode revelar se a conta existe.
+      resolvedMailer
+        .notifyPasswordReset(result.session, result.token, { ttlMinutes: 60 })
+        .catch((err) => console.error(`[ERRO] Falha ao enviar recuperacao de senha: ${err?.message || err}`));
     }
     return {
       ok: true,
@@ -409,7 +544,31 @@ export function createApp({
     deliveryMethods: ['RETIRADA', 'ENTREGA'],
     orderExpiryMinutes,
     policyVersion,
+    pixEnabled,
   }));
+
+  route('GET', '/api/store/orders/:id/pix', ({ req, params }) => {
+    const session = requireCustomer(req);
+    const order = resolvedStore.getStoreOrderForAccount(params.id, session.accountId);
+    if (!order) {
+      throw new HttpError(404, 'Pedido nao encontrado.');
+    }
+    if (!pixEnabled) {
+      throw new HttpError(503, 'Pix nao configurado. Defina PIX_KEY no servidor.');
+    }
+    if (order.status !== 'PENDENTE') {
+      throw new HttpError(409, 'Este pedido nao esta aguardando pagamento.');
+    }
+    const amountCheck = validatePixAmount(Number(order.total_amount).toFixed(2));
+    if (!amountCheck.ok) {
+      throw new HttpError(409, 'Valor do pedido invalido para Pix.');
+    }
+    return buildPixResponse({
+      amount: amountCheck.amount,
+      txid: deriveTxid(order.order_number),
+      description: `Pedido ${order.order_number}`,
+    });
+  });
 
   route('GET', '/api/store/orders', ({ req }) => {
     const session = requireCustomer(req);
@@ -473,10 +632,45 @@ export function createApp({
     };
   });
 
+  /* Admin - Pix copia-e-cola e QR Code */
+  route('GET', '/api/pix', ({ req, query }) => {
+    requireAdmin(req);
+    const errors = [];
+    const amountCheck = validatePixAmount(query.get('amount'));
+    if (!amountCheck.ok) errors.push({ field: 'amount', message: amountCheck.error });
+    const rawTxid = query.get('txid');
+    let txid = '***';
+    if (rawTxid) {
+      const txCheck = validatePixTxid(rawTxid);
+      if (txCheck.ok) txid = txCheck.txid;
+      else errors.push({ field: 'txid', message: txCheck.error });
+    }
+    if (errors.length) {
+      throw new HttpError(400, 'Dados invalidos.', errors);
+    }
+    const description = String(query.get('description') || '').slice(0, 40);
+    return buildPixResponse({ amount: amountCheck.amount, txid, description });
+  });
+
   /* Admin - Painel e Cadastros */
   route('GET', '/api/dashboard', ({ req, query }) => {
     requireAdmin(req);
     return resolvedStore.getDashboard({ from: query.get('from'), to: query.get('to') });
+  });
+
+  route('GET', '/api/today', ({ req, query }) => {
+    const { admin } = requireAdmin(req);
+    const date = query.get('date');
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw new StoreError('Data invalida. Use o formato YYYY-MM-DD.', 400, 'INVALID_DATE');
+    }
+    const overview = resolvedStore.getTodayOverview({ today: date || undefined });
+    // Contas a pagar e a receber sao dados financeiros: so para perfis com financial.manage.
+    if (!roleHasPermission(admin.role, 'financial.manage')) {
+      const { contasVencendo, aReceber, ...rest } = overview;
+      return { ...rest, financeiroOculto: true };
+    }
+    return overview;
   });
 
   function crud(basePath, { list, get, create, update, remove, validate, listKey, entityKey, listFilters }) {
@@ -1018,10 +1212,11 @@ export function createApp({
         : Number.isInteger(err?.statusCode)
           ? err.statusCode
           : 500;
-      if (status >= 500) {
+      const exposeMessage = status < 500 || (err instanceof HttpError && status === 503);
+      if (!exposeMessage) {
         console.error(`[ERRO] ${req.method} ${pathname}: ${err?.stack || err}`);
       }
-      const payload = { error: status >= 500 ? 'Erro interno do servidor.' : err.message };
+      const payload = { error: exposeMessage ? err.message : 'Erro interno do servidor.' };
       if (Array.isArray(err?.errors)) payload.errors = err.errors;
       if (err?.code && err instanceof StoreError) payload.code = err.code;
       if (res.headersSent) return res.end();

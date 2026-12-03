@@ -32,6 +32,12 @@ import {
   formatDateBR,
   formatPaymentMethodLabel,
 } from './formatters.mjs';
+import {
+  mensagemCobranca,
+  mensagemConfirmacaoPedido,
+  mensagemPedidoPronto,
+  renderWaButton,
+} from './whatsapp-links.mjs';
 
 function formatDateTimeShort(iso) {
   if (!iso) return '-';
@@ -645,6 +651,44 @@ export async function renderMyOrdersView(ctx) {
    Detalhe e Pagamento do Pedido (#pedido/<id>)
    ========================================================================== */
 
+/**
+ * Bloco Pix (QR Code SVG gerado no servidor + copia-e-cola com botao Copiar).
+ * O SVG vem do proprio backend (mesma origem); o payload e escapado.
+ */
+export function renderPixBlockHtml(pix) {
+  return `
+    <div class="pix-block">
+      <div class="pix-qr" role="img" aria-label="QR Code Pix">${pix.svg}</div>
+      <div class="pix-copy">
+        <label for="pix-payload">Pix Copia e Cola</label>
+        <textarea id="pix-payload" class="pix-payload" readonly rows="4">${escapeHtml(pix.payload)}</textarea>
+        <button type="button" class="btn btn-secondary btn-sm" data-pix-copy>Copiar</button>
+      </div>
+    </div>
+  `;
+}
+
+export function bindPixCopy(container, showToast) {
+  const btn = container.querySelector('[data-pix-copy]');
+  const field = container.querySelector('#pix-payload');
+  if (!btn || !field) return;
+  btn.addEventListener('click', async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(field.value);
+      } else {
+        throw new Error('clipboard indisponivel');
+      }
+      showToast('Codigo Pix copiado.', 'success');
+    } catch {
+      field.focus();
+      field.select();
+      const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+      showToast(ok ? 'Codigo Pix copiado.' : 'Selecione o codigo e copie manualmente.', ok ? 'success' : 'info');
+    }
+  });
+}
+
 export async function renderOrderDetailView(ctx, orderId) {
   const { qs, showToast, navigateTo } = ctx;
   const main = qs('#main-view');
@@ -680,6 +724,28 @@ export async function renderOrderDetailView(ctx, orderId) {
   }
 
   let selectedMethod = order.payment_method || 'PIX';
+  let pixData = null;
+  let pixError = '';
+
+  async function loadPix() {
+    const box = qs('#order-pix-box', main);
+    if (!box) return;
+    if (!pixData && !pixError) {
+      try {
+        pixData = await api.getStoreOrderPix(order.id);
+      } catch (err) {
+        pixError = err.message;
+      }
+    }
+    const current = qs('#order-pix-box', main);
+    if (!current) return;
+    if (pixData) {
+      current.innerHTML = renderPixBlockHtml(pixData);
+      bindPixCopy(current, showToast);
+    } else {
+      current.innerHTML = `<p class="text-muted-sm">[AVISO] Nao foi possivel gerar o Pix: ${escapeHtml(pixError)}</p>`;
+    }
+  }
 
   function paintOrder() {
     const itemsHtml = (order.items || [])
@@ -732,6 +798,8 @@ export async function renderOrderDetailView(ctx, orderId) {
             ${
               config.paymentMode === 'mercadopago'
                 ? `<p style="margin:0;font-size:0.88rem;color:var(--text-secondary);">Voce sera redirecionado para o checkout seguro do Mercado Pago.</p>`
+                : selectedMethod === 'PIX' && config.pixEnabled
+                  ? `<div id="order-pix-box" class="card" style="background:var(--bg-subtle);padding:0.8rem;"><p class="text-muted-sm">[INFO] Gerando Pix...</p></div>`
                 : selectedMethod === 'PIX'
                   ? `<div class="card" style="background:var(--bg-subtle);padding:0.8rem;">
                       <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.35rem;">Codigo PIX Copia e Cola (ambiente de demonstracao):</div>
@@ -823,6 +891,8 @@ export async function renderOrderDetailView(ctx, orderId) {
       </div>
     `;
 
+    loadPix();
+
     const methodSel = qs('#pay-method', main);
     methodSel?.addEventListener('change', () => {
       selectedMethod = methodSel.value;
@@ -884,6 +954,56 @@ export async function renderOrderDetailView(ctx, orderId) {
 /* ==========================================================================
    Validacao de Pedidos Online - Area Administrativa (#pedidos-online)
    ========================================================================== */
+
+export function openAdminPixModal(ctx, { amount = '', txid = '', description = '' } = {}) {
+  const { qs, openModal, closeModal, showToast } = ctx;
+  const html = `
+    <form id="modal-pix-form" class="form-grid">
+      <div id="pix-admin-error" class="alert-banner alert-error hidden"></div>
+      <div class="form-row-2">
+        <div>
+          <label for="pix-admin-amount">Valor (R$)</label>
+          <input type="text" id="pix-admin-amount" inputmode="decimal" required value="${escapeHtml(amount)}" placeholder="10.50">
+        </div>
+        <div>
+          <label for="pix-admin-txid">Identificador (txid)</label>
+          <input type="text" id="pix-admin-txid" maxlength="25" pattern="[A-Za-z0-9]{0,25}" value="${escapeHtml(txid)}" placeholder="PED123">
+        </div>
+      </div>
+      <div>
+        <label for="pix-admin-desc">Descricao (opcional)</label>
+        <input type="text" id="pix-admin-desc" maxlength="40" value="${escapeHtml(description)}">
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" data-close-modal>Fechar</button>
+        <button type="submit" id="btn-pix-generate" class="btn btn-primary">Gerar Pix</button>
+      </div>
+      <div id="pix-admin-result"></div>
+    </form>
+  `;
+  openModal('Gerar Pix', html, (container) => {
+    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+    qs('#modal-pix-form', container)?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errBox = qs('#pix-admin-error', container);
+      const result = qs('#pix-admin-result', container);
+      errBox.classList.add('hidden');
+      try {
+        const pix = await api.getAdminPix({
+          amount: qs('#pix-admin-amount', container).value.trim(),
+          txid: qs('#pix-admin-txid', container).value.trim(),
+          description: qs('#pix-admin-desc', container).value.trim(),
+        });
+        result.innerHTML = renderPixBlockHtml(pix);
+        bindPixCopy(result, showToast);
+      } catch (err) {
+        result.innerHTML = '';
+        errBox.textContent = `[ERRO] ${err.message}`;
+        errBox.classList.remove('hidden');
+      }
+    });
+  });
+}
 
 export async function renderAdminStoreOrdersView(ctx) {
   const { qs, qsa, showToast, openModal, closeModal } = ctx;
@@ -959,12 +1079,26 @@ export async function renderAdminStoreOrdersView(ctx) {
                               )
                               .join('')}
                           </select>
+                          ${
+                            o.status === 'PENDENTE'
+                              ? `<button type="button" class="btn btn-outline btn-sm" data-admin-order-pix="${escapeHtml(o.id)}">Gerar Pix</button>`
+                              : ''
+                          }
                           <button type="button" class="btn btn-primary btn-sm" data-admin-order-save="${escapeHtml(o.id)}">Validar / Atualizar</button>
                           <button type="button" class="btn btn-danger btn-sm" data-admin-order-cancel="${escapeHtml(o.id)}">Cancelar</button>
                         </div>`
                       : `<span class="text-muted-sm">Pedido cancelado (estoque estornado).</span>`
                   }
                 </div>
+                ${
+                  o.status !== 'CANCELADO'
+                    ? `<div class="wa-actions" style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.55rem;">
+                        ${renderWaButton({ phone: o.customer_phone, message: mensagemConfirmacaoPedido(o), label: 'WhatsApp: Confirmar' })}
+                        ${renderWaButton({ phone: o.customer_phone, message: mensagemPedidoPronto(o), label: 'WhatsApp: Pronto' })}
+                        ${o.status === 'PENDENTE' ? renderWaButton({ phone: o.customer_phone, message: mensagemCobranca(o), label: 'WhatsApp: Cobrar' }) : ''}
+                      </div>`
+                    : ''
+                }
               </article>
             `
               )
@@ -1034,6 +1168,18 @@ export async function renderAdminStoreOrdersView(ctx) {
           showToast(`Erro ao atualizar status: ${err.message}`, 'error');
           btn.disabled = false;
         }
+      });
+    });
+
+    qsa('[data-admin-order-pix]', main).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-admin-order-pix');
+        const order = orders.find((x) => String(x.id) === String(id));
+        openAdminPixModal(ctx, {
+          amount: Number(order?.total_amount || 0).toFixed(2),
+          txid: String(order?.order_number || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 25),
+          description: order ? `Pedido ${order.order_number}` : '',
+        });
       });
     });
 

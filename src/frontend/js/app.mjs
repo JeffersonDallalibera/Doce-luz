@@ -21,7 +21,6 @@ import {
   buildSimulatedBoletoLine,
   buildSimulatedPixCode,
   cartToOrderItems,
-  computeCartSummary,
   firstName,
   formatCardExpiryInput,
   formatCardNumberInput,
@@ -58,8 +57,25 @@ import {
   renderStockView,
   renderWhatsAppView,
 } from './ops-views.mjs';
+import { renderTodayView } from './today-view.mjs';
+import {
+  mountStoreChrome,
+  renderContactView,
+  renderStorefront,
+  updateCartBadge,
+} from './storefront-view.mjs';
+import { prepareHighQualityUpload } from './image-upload.mjs';
+
+import {
+  WA_ICON_SVG,
+  mensagemCatalogo,
+  mensagemSaudacao,
+  normalizeBrPhoneForWa,
+  renderWaButton,
+} from './whatsapp-links.mjs';
 
 export const SUPPORTED_VIEWS = [
+  'hoje',
   'painel',
   'financeiro',
   'produtos',
@@ -70,15 +86,18 @@ export const SUPPORTED_VIEWS = [
   'whatsapp',
   'usuarios',
   'vitrine',
+  'contato',
   'login',
   'conta',
   'meus-pedidos',
   'pedido',
+  'redefinir-senha',
 ];
 
-export const STORE_VIEWS = new Set(['vitrine', 'conta', 'meus-pedidos', 'pedido']);
+export const STORE_VIEWS = new Set(['vitrine', 'contato', 'conta', 'meus-pedidos', 'pedido']);
 
 const SECTION_TITLES = {
+  hoje: 'Hoje',
   painel: 'Painel Executivo',
   financeiro: 'Financeiro & Vendas',
   produtos: 'Produtos & Estoque',
@@ -87,8 +106,10 @@ const SECTION_TITLES = {
   'pedidos-online': 'Pedidos Online',
   estoque: 'Estoque Dinamico',
   whatsapp: 'WhatsApp Vendas',
-  usuarios: 'Administradores',
-  vitrine: 'Vitrine Publica',
+  usuarios: 'Administracao',
+  'redefinir-senha': 'Redefinir Senha',
+  vitrine: 'Velas Aromaticas',
+  contato: 'Contato & Encomendas',
   login: 'Acesso Administrativo',
   conta: 'Minha Conta',
   'meus-pedidos': 'Meus Pedidos',
@@ -111,7 +132,7 @@ export function parseHashRoute(rawHash, isAuthenticated = false) {
 
   if (!cleaned) {
     return {
-      view: isAuthenticated ? 'painel' : 'vitrine',
+      view: isAuthenticated ? 'hoje' : 'vitrine',
       slug: '',
     };
   }
@@ -141,12 +162,57 @@ export function parseHashRoute(rawHash, isAuthenticated = false) {
   }
 
   return {
-    view: isAuthenticated ? 'painel' : 'login',
+    view: isAuthenticated ? 'hoje' : 'login',
     slug: '',
   };
 }
 
-const PUBLIC_VIEWS = new Set(['vitrine', 'login', 'conta', 'meus-pedidos', 'pedido']);
+const PUBLIC_VIEWS = new Set([
+  'vitrine',
+  'contato',
+  'login',
+  'conta',
+  'meus-pedidos',
+  'pedido',
+  'redefinir-senha',
+]);
+
+const ADMIN_VIEW_ORDER = [
+  'painel',
+  'financeiro',
+  'produtos',
+  'clientes',
+  'catalogos',
+  'pedidos-online',
+  'estoque',
+  'whatsapp',
+  'usuarios',
+];
+
+/**
+ * Views do painel permitidas ao perfil. Retorna null quando o perfil ainda nao
+ * foi carregado (sessao legada), situacao em que o backend segue como barreira.
+ */
+export function getAllowedViews(admin) {
+  if (!admin || !Array.isArray(admin.views)) return null;
+  return ADMIN_VIEW_ORDER.filter((v) => admin.views.includes(v));
+}
+
+export function getDefaultAdminView(admin) {
+  const allowed = getAllowedViews(admin);
+  if (allowed === null) return 'hoje';
+  return allowed[0] || 'hoje';
+}
+
+/**
+ * Extrai o token de redefinicao de #redefinir-senha?token=<64 hex>.
+ */
+export function parseResetTokenFromHash(rawHash) {
+  const idx = String(rawHash || '').indexOf('?');
+  if (idx < 0) return '';
+  const token = new URLSearchParams(String(rawHash).slice(idx + 1)).get('token') || '';
+  return /^[a-f0-9]{64}$/i.test(token) ? token : '';
+}
 
 /**
  * Variante normalizada de parseHashRoute: slug nulo quando ausente e flag isPublic.
@@ -239,6 +305,7 @@ const state = {
   customers: [],
 
   catalogs: [],
+  catalogStatusFilter: 'todos',
 
   vitrineCatalogs: [],
   vitrineActiveCatalog: null,
@@ -357,6 +424,8 @@ function syncShellChrome() {
 
   const storeLink = qs('#topbar-store-link');
   const storeLinkLabel = qs('#topbar-store-link-label');
+  const storeNav = qs('#topbar-store-nav');
+  const cartBtn = qs('#topbar-cart-btn');
 
   const isAuth = Boolean(getToken());
   const view = state.currentView;
@@ -366,7 +435,7 @@ function syncShellChrome() {
     appRoot.classList.remove('mode-admin', 'mode-public', 'mode-auth');
     if (isStoreView) {
       appRoot.classList.add('mode-public');
-    } else if (view === 'login' || !isAuth) {
+    } else if (view === 'login' || view === 'redefinir-senha' || !isAuth) {
       appRoot.classList.add('mode-auth');
     } else {
       appRoot.classList.add('mode-admin');
@@ -378,11 +447,32 @@ function syncShellChrome() {
   }
 
   if (brandLink) {
-    brandLink.setAttribute('href', isStoreView ? '#vitrine' : isAuth ? '#painel' : '#login');
+    brandLink.setAttribute(
+      'href',
+      isStoreView ? '#vitrine' : isAuth ? `#${getDefaultAdminView(state.admin)}` : '#login',
+    );
+  }
+
+  if (storeNav) {
+    storeNav.classList.toggle('hidden', !isStoreView);
+    qsa('[data-store-nav]', storeNav).forEach((link) => {
+      const target = link.getAttribute('data-store-nav');
+      link.classList.toggle('active', target === view);
+    });
   }
 
   if (vitrineLink) {
-    vitrineLink.classList.toggle('hidden', view === 'vitrine');
+    vitrineLink.classList.toggle('hidden', isStoreView || view === 'login');
+  }
+
+  if (cartBtn) {
+    cartBtn.classList.toggle('hidden', !isStoreView);
+  }
+
+  if (isStoreView) {
+    const storeCtx = getStoreViewCtx();
+    mountStoreChrome(storeCtx);
+    updateCartBadge(storeCtx);
   }
 
   if (storeLink) {
@@ -398,10 +488,10 @@ function syncShellChrome() {
   }
 
   if (adminLink) {
-    if (view === 'vitrine') {
+    if (isStoreView && isAuth) {
       adminLink.classList.remove('hidden');
-      adminLink.textContent = isAuth ? 'Voltar ao Painel' : 'Acesso Administrativo';
-      adminLink.setAttribute('href', isAuth ? '#painel' : '#login');
+      adminLink.textContent = 'Voltar ao Painel';
+      adminLink.setAttribute('href', `#${getDefaultAdminView(state.admin)}`);
     } else {
       adminLink.classList.add('hidden');
     }
@@ -413,11 +503,16 @@ function syncShellChrome() {
 
   if (state.admin) {
     if (userNameEl) userNameEl.textContent = state.admin.name || 'Administrador';
-    if (userEmailEl) userEmailEl.textContent = state.admin.email || '';
+    if (userEmailEl) {
+      const roleLabel = state.admin.role_label ? `${state.admin.role_label} | ` : '';
+      userEmailEl.textContent = `${roleLabel}${state.admin.email || ''}`;
+    }
   }
 
+  const allowedViews = getAllowedViews(state.admin);
   qsa('[data-nav]').forEach((el) => {
     const target = el.getAttribute('data-nav');
+    el.classList.toggle('hidden', allowedViews !== null && !allowedViews.includes(target));
     el.classList.toggle('active', target === view);
     if (target === view) {
       el.setAttribute('aria-current', 'page');
@@ -463,6 +558,9 @@ function normalizePublicCatalogDetail(raw, fallbackSlug) {
       final_price: Number.isFinite(finalPrice) ? finalPrice : 0,
       image_url: item.image_url || prod.image_url || null,
       featured: Boolean(item.featured),
+      in_stock: (item.in_stock ?? prod.in_stock) === undefined || (item.in_stock ?? prod.in_stock) === null
+        ? true
+        : Boolean(item.in_stock ?? prod.in_stock),
     };
   });
 
@@ -478,62 +576,7 @@ function normalizePublicCatalogDetail(raw, fallbackSlug) {
 }
 
 async function renderVitrineView(slug) {
-  const main = qs('#main-view');
-  if (!main) return;
-
-  main.innerHTML = `<div class="card"><p>[INFO] Carregando vitrine publica de catalogos...</p></div>`;
-
-  try {
-    const catalogsRes = await api.getPublicCatalogs();
-    state.vitrineCatalogs = unwrapList(catalogsRes, ['catalogs']);
-
-    if (state.vitrineCatalogs.length === 0) {
-      const isAuth = Boolean(getToken());
-      main.innerHTML = `
-        <section class="vitrine-hero">
-          <h1>Vitrine Doce Luz</h1>
-          <p>Nossos catalogos sazonais estao sendo atualizados no momento.</p>
-        </section>
-        <div class="empty-state">
-          <p><strong>[INFO] Nenhum catalogo publicado disponivel agora.</strong></p>
-          <p>Volte em breve ou acesse a area administrativa para publicar um catalogo.</p>
-          <div style="margin-top:1rem;">
-            <a href="${isAuth ? '#catalogos' : '#login'}" class="btn btn-primary">
-              ${isAuth ? 'Gerenciar Catalogos' : 'Acesso Administrativo'}
-            </a>
-          </div>
-        </div>
-      `;
-      return;
-    }
-
-    const activeSlug =
-      slug ||
-      (state.vitrineActiveCatalog?.slug &&
-      state.vitrineCatalogs.some((c) => c.slug === state.vitrineActiveCatalog.slug)
-        ? state.vitrineActiveCatalog.slug
-        : state.vitrineCatalogs[0].slug);
-
-    const detailRes = await api.getPublicCatalogBySlug(activeSlug);
-    state.vitrineActiveCatalog = normalizePublicCatalogDetail(detailRes, activeSlug);
-    restoreCartForCatalog(state.vitrineActiveCatalog.slug);
-    paintVitrineContent();
-
-    if (state.pendingCheckout && getCustomerToken() && state.vitrineCart.size > 0) {
-      state.pendingCheckout = false;
-      openCheckoutModal(getStoreViewCtx(), state.vitrineActiveCatalog);
-    }
-  } catch (err) {
-    main.innerHTML = `
-      <div class="alert-banner alert-error">
-        [ERRO] Nao foi possivel carregar o catalogo solicitado: ${escapeHtml(err.message)}
-      </div>
-      <div style="display:flex;gap:0.6rem;flex-wrap:wrap;">
-        <a href="#vitrine" class="btn btn-secondary">Ver Todos os Catalogos</a>
-        <a href="#login" class="btn btn-outline">Acesso Administrativo</a>
-      </div>
-    `;
-  }
+  await renderStorefront(getStoreViewCtx(), slug);
 }
 
 /**
@@ -570,283 +613,14 @@ function getStoreViewCtx() {
     navigateTo,
     persistCart,
     syncShellChrome,
+    unwrapList,
+    normalizePublicCatalogDetail,
+    restoreCartForCatalog,
+    escapeHtml,
   };
 }
 
 const PRODUCT_FALLBACK_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2c1.5 2 2.5 3.5 2.5 5a2.5 2.5 0 0 1-5 0c0-1.5 1-3 2.5-5Z"></path><rect x="7" y="11" width="10" height="11" rx="1.5"></rect></svg>`;
-
-function paintVitrineContent() {
-  const main = qs('#main-view');
-  const cat = state.vitrineActiveCatalog;
-  if (!main || !cat) return;
-
-  const categories = [...new Set(cat.items.map((i) => i.category).filter(Boolean))];
-  if (state.vitrineCategory && !categories.includes(state.vitrineCategory)) {
-    state.vitrineCategory = '';
-  }
-
-  const searchTerm = state.vitrineSearch.trim().toLowerCase();
-  const filteredItems = cat.items.filter((item) => {
-    if (state.vitrineCategory && item.category !== state.vitrineCategory) return false;
-    if (!searchTerm) return true;
-    return (
-      item.name.toLowerCase().includes(searchTerm) ||
-      item.category.toLowerCase().includes(searchTerm) ||
-      (item.description || '').toLowerCase().includes(searchTerm)
-    );
-  });
-
-  const { count: cartCount, total: cartTotal } = computeCartSummary(cat.items, state.vitrineCart);
-
-  const pillsHtml = state.vitrineCatalogs
-    .map((c) => {
-      const isActive = c.slug === cat.slug;
-      const count = c.item_count ?? c.items_count ?? c.product_count ?? '';
-      const countText = count !== '' ? ` (${count})` : '';
-      return `
-        <a href="#vitrine/${encodeURIComponent(c.slug)}" class="tab-chip ${isActive ? 'active' : ''}">
-          ${escapeHtml(c.title)}${escapeHtml(countText)}
-        </a>
-      `;
-    })
-    .join('');
-
-  const categoryChipsHtml =
-    categories.length > 1
-      ? `<div class="tab-bar" style="margin-top:0.75rem;" role="tablist" aria-label="Filtrar por colecao">
-          <button type="button" class="tab-chip ${state.vitrineCategory === '' ? 'active' : ''}" data-vitrine-cat="">Todas (${cat.items.length})</button>
-          ${categories
-            .map(
-              (catName) => `
-              <button type="button" class="tab-chip ${state.vitrineCategory === catName ? 'active' : ''}" data-vitrine-cat="${escapeHtml(catName)}">
-                ${escapeHtml(catName)}
-              </button>
-            `
-            )
-            .join('')}
-        </div>`
-      : '';
-
-  const productsHtml =
-    filteredItems.length === 0
-      ? `<div class="empty-state"><p>Nenhum produto encontrado neste catalogo para a busca informada.</p></div>`
-      : `<div class="vitrine-grid">
-          ${filteredItems
-            .map((item) => {
-              const qty = state.vitrineCart.get(item.product_id) || 0;
-              const hasPromo =
-                item.custom_price !== null &&
-                item.sale_price > 0 &&
-                item.custom_price < item.sale_price;
-              const photoHtml = item.image_url
-                ? `<div class="vitrine-product-media"><img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.name)}" loading="lazy"></div>`
-                : `<div class="vitrine-product-media is-placeholder">${PRODUCT_FALLBACK_SVG}</div>`;
-              return `
-                <article class="vitrine-product-card ${item.featured ? 'is-featured' : ''}">
-                  <div>
-                    ${photoHtml}
-                    <div class="item-card-top" style="margin-bottom:0.4rem;">
-                      <span class="badge badge-neutral">${escapeHtml(item.category)}</span>
-                      ${item.featured ? '<span class="badge badge-warning">[DESTAQUE]</span>' : ''}
-                    </div>
-                    <h2 class="item-card-title" style="font-size:1.08rem;">${escapeHtml(item.name)}</h2>
-                    ${
-                      item.description
-                        ? `<p style="margin:0.35rem 0 0;font-size:0.86rem;color:var(--text-secondary);">${escapeHtml(item.description)}</p>`
-                        : ''
-                    }
-                  </div>
-
-                  <div style="border-top:1px solid var(--border-color);padding-top:0.75rem;display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;">
-                    <div>
-                      ${
-                        hasPromo
-                          ? `<div style="font-size:0.78rem;color:var(--text-muted);text-decoration:line-through;">${escapeHtml(formatCurrency(item.sale_price))}</div>`
-                          : ''
-                      }
-                      <div class="vitrine-price">${escapeHtml(formatCurrency(item.final_price))}</div>
-                      <div style="font-size:0.76rem;color:var(--text-muted);">por ${escapeHtml(item.unit)}</div>
-                    </div>
-
-                    <div class="qty-stepper">
-                      <button type="button" class="icon-btn" data-vitrine-dec="${escapeHtml(item.product_id)}" aria-label="Diminuir quantidade de ${escapeHtml(item.name)}">-</button>
-                      <span>${qty}</span>
-                      <button type="button" class="icon-btn" data-vitrine-inc="${escapeHtml(item.product_id)}" aria-label="Adicionar ${escapeHtml(item.name)}">+</button>
-                    </div>
-                  </div>
-                </article>
-              `;
-            })
-            .join('')}
-        </div>`;
-
-  const isAuth = Boolean(getToken());
-
-  main.innerHTML = `
-    <div style="--catalog-accent: ${escapeHtml(cat.theme_accent)};">
-      ${state.vitrineCatalogs.length > 1 ? `<nav class="vitrine-catalog-pills" aria-label="Catalogos Publicados">${pillsHtml}</nav>` : ''}
-
-      <section class="vitrine-hero vitrine-hero-brand">
-        <img src="/assets/brand/logo-doce-luz.png" alt="Doce Luz Velas Aromaticas" class="vitrine-hero-logo">
-        <div class="vitrine-hero-copy">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
-            <span class="badge badge-warning">[CATALOGO OFICIAL DOCE LUZ]</span>
-            ${
-              cat.valid_until
-                ? `<span style="font-size:0.82rem;font-weight:600;color:var(--text-secondary);">Valido ate ${escapeHtml(formatDateBR(cat.valid_until))}</span>`
-                : ''
-            }
-          </div>
-          <h1 style="margin-top:0.5rem;">${escapeHtml(cat.title)}</h1>
-          <p style="margin:0;color:var(--text-secondary);">${escapeHtml(cat.description)}</p>
-        </div>
-      </section>
-
-      <div class="card" style="margin-bottom:1rem;">
-        <label for="vitrine-search-input">Buscar item no catalogo</label>
-        <input type="search" id="vitrine-search-input" placeholder="Digite nome, aroma ou colecao..." value="${escapeHtml(state.vitrineSearch)}">
-        ${categoryChipsHtml}
-      </div>
-
-      ${productsHtml}
-
-      ${
-        cartCount > 0
-          ? `
-        <div class="vitrine-cart-bar">
-          <div>
-            <strong>${cartCount} item(ns) no carrinho</strong>
-            <div style="font-size:0.85rem;opacity:0.9;">Total: ${escapeHtml(formatCurrency(cartTotal))}</div>
-          </div>
-          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-            <button type="button" id="btn-vitrine-clear" class="btn btn-secondary btn-sm">Limpar</button>
-            <button type="button" id="btn-vitrine-summary" class="btn btn-ghost btn-sm cart-bar-ghost">Resumo</button>
-            <button type="button" id="btn-vitrine-checkout" class="btn btn-primary btn-sm">Finalizar Pedido</button>
-          </div>
-        </div>
-      `
-          : ''
-      }
-
-      <footer style="margin-top:2rem;padding:1rem 0;border-top:1px solid var(--border-color);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;font-size:0.84rem;color:var(--text-muted);">
-        <span>Doce Luz Velas Aromaticas | Instagram @doce_luzvelas | WhatsApp 49 999844071</span>
-        <a href="${isAuth ? '#painel' : '#login'}">${isAuth ? 'Painel Administrativo' : 'Acesso Administrativo'}</a>
-      </footer>
-    </div>
-  `;
-
-  const searchInput = qs('#vitrine-search-input', main);
-  searchInput?.addEventListener('input', (e) => {
-    state.vitrineSearch = e.target.value;
-    const pos = e.target.selectionStart;
-    paintVitrineContent();
-    const nextInput = qs('#vitrine-search-input', main);
-    if (nextInput) {
-      nextInput.focus();
-      if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
-    }
-  });
-
-  qsa('[data-vitrine-cat]', main).forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.vitrineCategory = btn.getAttribute('data-vitrine-cat') || '';
-      paintVitrineContent();
-    });
-  });
-
-  qsa('[data-vitrine-inc]', main).forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = btn.getAttribute('data-vitrine-inc');
-      state.vitrineCart.set(id, (state.vitrineCart.get(id) || 0) + 1);
-      persistCart();
-      paintVitrineContent();
-    });
-  });
-
-  qsa('[data-vitrine-dec]', main).forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = btn.getAttribute('data-vitrine-dec');
-      const current = state.vitrineCart.get(id) || 0;
-      if (current <= 1) {
-        state.vitrineCart.delete(id);
-      } else {
-        state.vitrineCart.set(id, current - 1);
-      }
-      persistCart();
-      paintVitrineContent();
-    });
-  });
-
-  qs('#btn-vitrine-clear', main)?.addEventListener('click', () => {
-    state.vitrineCart.clear();
-    persistCart();
-    paintVitrineContent();
-  });
-
-  qs('#btn-vitrine-summary', main)?.addEventListener('click', () => {
-    openVitrineSummaryModal(cat);
-  });
-
-  qs('#btn-vitrine-checkout', main)?.addEventListener('click', () => {
-    if (!getCustomerToken()) {
-      state.pendingCheckout = true;
-      showToast('Entre ou crie sua conta para finalizar o pedido.', 'info');
-      navigateTo('#conta');
-      return;
-    }
-    openCheckoutModal(getStoreViewCtx(), cat);
-  });
-}
-
-function openVitrineSummaryModal(catalog) {
-  const lines = [`[PEDIDO VITRINE DOCE LUZ]`, `Catalogo: ${catalog.title}`, ''];
-  let total = 0;
-
-  for (const item of catalog.items) {
-    const qty = state.vitrineCart.get(item.product_id) || 0;
-    if (qty > 0) {
-      const sub = qty * item.final_price;
-      total += sub;
-      lines.push(
-        `- ${qty}x ${item.name} (${item.unit}) @ ${formatCurrency(item.final_price)} = ${formatCurrency(sub)}`,
-      );
-    }
-  }
-
-  lines.push('', `Total Estimado: ${formatCurrency(total)}`);
-  const summaryText = lines.join('\n');
-
-  const html = `
-    <div class="form-grid">
-      <p style="margin:0;font-size:0.9rem;color:var(--text-secondary);">
-        Copie o resumo abaixo para enviar no atendimento da Doce Luz:
-      </p>
-      <textarea id="vitrine-summary-textarea" readonly rows="8">${escapeHtml(summaryText)}</textarea>
-      <div class="form-actions">
-        <button type="button" class="btn btn-secondary" data-close-modal>Fechar</button>
-        <button type="button" id="btn-copy-summary" class="btn btn-primary" autofocus>Copiar Resumo para Atendimento</button>
-      </div>
-    </div>
-  `;
-
-  openModal('Resumo do Carrinho', html, (container) => {
-    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
-    qs('#btn-copy-summary', container)?.addEventListener('click', async () => {
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(summaryText);
-        } else {
-          const ta = qs('#vitrine-summary-textarea', container);
-          ta?.select();
-          document.execCommand('copy');
-        }
-        showToast('Resumo copiado para a area de transferencia!', 'success');
-      } catch {
-        showToast('Selecione o texto acima para copiar manualmente.', 'info');
-      }
-    });
-  });
-}
 
 /* ==========================================================================
    2. Tela de Login Administrativo (#login)
@@ -883,6 +657,21 @@ function renderLoginView() {
           <button type="submit" id="btn-login-submit" class="btn btn-primary btn-block">
             Entrar no Painel
           </button>
+          <button type="button" id="btn-admin-forgot-toggle" class="btn btn-outline btn-block" aria-expanded="false" aria-controls="admin-forgot-form">
+            Esqueci minha senha
+          </button>
+        </form>
+
+        <form id="admin-forgot-form" class="form-grid hidden" style="margin-top:1rem;" novalidate>
+          <p style="margin:0;font-size:0.88rem;color:var(--text-secondary);">
+            Informe o e-mail administrativo para receber o link de redefinicao de senha.
+          </p>
+          <div id="admin-forgot-message" class="alert-banner hidden" role="status"></div>
+          <div>
+            <label for="admin-forgot-email">E-mail Administrativo</label>
+            <input type="email" id="admin-forgot-email" name="email" autocomplete="email" required placeholder="seuemail@doceluzvelas.com.br">
+          </div>
+          <button type="submit" id="btn-admin-forgot-submit" class="btn btn-primary btn-block">Enviar link de redefinicao</button>
         </form>
 
         <div style="margin-top:1.1rem;padding-top:1rem;border-top:1px solid var(--border-color);text-align:center;">
@@ -898,6 +687,49 @@ function renderLoginView() {
   const passInput = qs('#login-password', main);
   const errorBanner = qs('#login-error-banner', main);
   const submitBtn = qs('#btn-login-submit', main);
+
+  const forgotForm = qs('#admin-forgot-form', main);
+  const forgotMsg = qs('#admin-forgot-message', main);
+  const forgotToggle = qs('#btn-admin-forgot-toggle', main);
+
+  forgotToggle?.addEventListener('click', () => {
+    const willShow = forgotForm?.classList.contains('hidden');
+    forgotForm?.classList.toggle('hidden', !willShow);
+    forgotToggle.setAttribute('aria-expanded', willShow ? 'true' : 'false');
+    if (willShow) {
+      const forgotEmail = qs('#admin-forgot-email', main);
+      if (forgotEmail && !forgotEmail.value) forgotEmail.value = emailInput?.value.trim() || '';
+      forgotEmail?.focus();
+    }
+  });
+
+  forgotForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = qs('#btn-admin-forgot-submit', main);
+    const email = qs('#admin-forgot-email', main)?.value.trim() || '';
+    if (!email) {
+      if (forgotMsg) {
+        forgotMsg.className = 'alert-banner alert-error';
+        forgotMsg.textContent = '[ALERTA] Informe o e-mail administrativo.';
+      }
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await api.adminForgotPassword(email);
+      if (forgotMsg) {
+        forgotMsg.className = 'alert-banner alert-success';
+        forgotMsg.textContent = `[OK] ${res?.message || 'Se o e-mail estiver cadastrado, enviaremos o link de redefinicao.'}`;
+      }
+    } catch (err) {
+      if (forgotMsg) {
+        forgotMsg.className = 'alert-banner alert-error';
+        forgotMsg.textContent = `[ERRO] ${err.message}`;
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   qs('#login-form', main)?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -920,7 +752,7 @@ function renderLoginView() {
       const res = await api.login({ email, password });
       state.admin = res?.admin || getStoredAdmin() || { name: 'Administrador', email };
       showToast(`Bem-vindo(a), ${state.admin.name}!`, 'success');
-      navigateTo('#painel');
+      navigateTo(`#${getDefaultAdminView(state.admin)}`);
     } catch (err) {
       const prefix = err.status === 429 ? '[ALERTA] Limite de tentativas atingido:' : '[ERRO]';
       if (errorBanner) {
@@ -929,6 +761,86 @@ function renderLoginView() {
       }
       submitBtn.disabled = false;
       submitBtn.textContent = 'Entrar no Painel';
+    }
+  });
+}
+
+function renderResetPasswordView() {
+  const main = qs('#main-view');
+  if (!main) return;
+
+  const token = parseResetTokenFromHash(window.location.hash);
+  if (token && window.history?.replaceState) {
+    // Remove o token da barra de endereco e do historico (replaceState nao dispara hashchange).
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#redefinir-senha`);
+  }
+
+  if (!token) {
+    main.innerHTML = `
+      <div class="auth-wrapper">
+        <div class="auth-card">
+          <h1 style="margin:0 0 0.75rem;font-size:1.25rem;">Redefinir Senha</h1>
+          <div class="alert-banner alert-error">[ERRO] Link de redefinicao invalido ou expirado.</div>
+          <a href="#login" class="btn btn-primary btn-block">Voltar ao login</a>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  main.innerHTML = `
+    <div class="auth-wrapper">
+      <div class="auth-card">
+        <h1 style="margin:0 0 0.35rem;font-size:1.25rem;">Redefinir Senha</h1>
+        <p style="margin:0 0 1rem;font-size:0.88rem;color:var(--text-muted);">Use no minimo 8 caracteres, com letras e numeros.</p>
+        <div id="reset-error-banner" class="alert-banner alert-error hidden"></div>
+        <form id="admin-reset-form" class="form-grid" novalidate>
+          <div>
+            <label for="reset-password">Nova senha</label>
+            <input type="password" id="reset-password" autocomplete="new-password" minlength="8" required>
+          </div>
+          <div>
+            <label for="reset-password-confirm">Confirmar nova senha</label>
+            <input type="password" id="reset-password-confirm" autocomplete="new-password" minlength="8" required>
+          </div>
+          <button type="submit" id="btn-reset-submit" class="btn btn-primary btn-block">Salvar nova senha</button>
+          <a href="#login" class="btn btn-outline btn-block">Cancelar</a>
+        </form>
+      </div>
+    </div>
+  `;
+
+  const errorBanner = qs('#reset-error-banner', main);
+  const showError = (msg) => {
+    if (!errorBanner) return;
+    errorBanner.textContent = msg;
+    errorBanner.classList.remove('hidden');
+  };
+
+  qs('#admin-reset-form', main)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const password = qs('#reset-password', main)?.value || '';
+    const confirm = qs('#reset-password-confirm', main)?.value || '';
+    errorBanner?.classList.add('hidden');
+
+    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+      showError('[ALERTA] A senha deve ter no minimo 8 caracteres, com letras e numeros.');
+      return;
+    }
+    if (password !== confirm) {
+      showError('[ALERTA] A confirmacao nao confere com a nova senha.');
+      return;
+    }
+
+    const btn = qs('#btn-reset-submit', main);
+    btn.disabled = true;
+    try {
+      await api.adminResetPassword(token, password);
+      showToast('Senha redefinida com sucesso. Entre com a nova senha.', 'success');
+      navigateTo('#login');
+    } catch (err) {
+      showError(`[ERRO] ${err.message}`);
+      btn.disabled = false;
     }
   });
 }
@@ -2279,13 +2191,22 @@ function openProductModal(product = null) {
     imgFileInp?.addEventListener('change', async () => {
       const file = imgFileInp.files?.[0];
       if (!file) return;
-      if (imgStatus) imgStatus.textContent = '[INFO] Enviando imagem...';
+      if (imgStatus) imgStatus.textContent = '[INFO] Otimizando e enviando imagem em alta qualidade...';
       try {
-        const res = await api.uploadProductImage(file);
+        const prepared = await prepareHighQualityUpload(file);
+        const res = await api.uploadProductImage(prepared.file);
         if (imgUrlInp) imgUrlInp.value = res.image_url;
         syncImgPreview(res.image_url);
-        if (imgStatus) imgStatus.textContent = '[OK] Imagem enviada com sucesso.';
-        showToast('Imagem enviada!', 'success');
+        const warnNote = prepared.lowResWarning
+          ? ' [WARN] Resolucao baixa (<500px): prefira uma foto mais nitida.'
+          : '';
+        if (imgStatus) imgStatus.textContent = `[OK] ${prepared.summary}.${warnNote}`;
+        showToast(
+          prepared.lowResWarning
+            ? 'Imagem enviada (atencao: resolucao abaixo de 500px).'
+            : `Imagem enviada em alta qualidade (${prepared.width}x${prepared.height}px)!`,
+          prepared.lowResWarning ? 'info' : 'success',
+        );
       } catch (err) {
         if (imgStatus) imgStatus.textContent = `[ERRO] ${err.message}`;
         showToast(`Falha no upload: ${err.message}`, 'error');
@@ -2406,6 +2327,7 @@ function paintCustomersView() {
                   <div style="grid-column:span 2;"><strong>Cidade/UF:</strong> ${escapeHtml(loc || '-')}</div>
                 </div>
                 <div class="item-card-actions">
+                  ${renderWaButton({ phone: c.phone, message: mensagemSaudacao(c.name) })}
                   <button type="button" class="btn btn-secondary btn-sm" data-edit-cust="${escapeHtml(c.id)}">Editar</button>
                   <button type="button" class="btn btn-danger btn-sm" data-del-cust="${escapeHtml(c.id)}">Excluir</button>
                 </div>
@@ -2446,6 +2368,7 @@ function paintCustomersView() {
                     </td>
                     <td class="text-right">
                       <div class="table-actions">
+                        ${renderWaButton({ phone: c.phone, message: mensagemSaudacao(c.name) })}
                         <button type="button" class="btn btn-secondary btn-sm" data-edit-cust="${escapeHtml(c.id)}">Editar</button>
                         <button type="button" class="btn btn-danger btn-sm" data-del-cust="${escapeHtml(c.id)}">Excluir</button>
                       </div>
@@ -2757,15 +2680,21 @@ function openCatalogImagesModal(catalog) {
         if (!file || !pid) return;
         const preview = qs(`[data-img-preview="${CSS.escape(pid)}"]`, container);
         try {
-          showToast('Enviando imagem...', 'info');
-          const up = await api.uploadProductImage(file);
+          showToast('Otimizando imagem em alta qualidade...', 'info');
+          const prepared = await prepareHighQualityUpload(file);
+          const up = await api.uploadProductImage(prepared.file);
           await api.updateProduct(pid, { image_url: up.image_url });
           const prod = state.products.find((p) => String(p.id) === pid);
           if (prod) prod.image_url = up.image_url;
           if (preview) {
             preview.innerHTML = `<img src="${escapeHtml(up.image_url)}" alt="Foto atualizada">`;
           }
-          showToast('Foto do produto atualizada no catalogo!', 'success');
+          showToast(
+            prepared.lowResWarning
+              ? 'Foto atualizada (atencao: resolucao abaixo de 500px).'
+              : `Foto atualizada em alta qualidade (${prepared.summary})!`,
+            'success',
+          );
         } catch (err) {
           showToast(`Falha ao atualizar foto: ${err.message}`, 'error');
         }
@@ -2778,12 +2707,40 @@ function paintCatalogsView() {
   const main = qs('#main-view');
   if (!main) return;
 
+  const statusFilter = state.catalogStatusFilter || 'todos';
+  const isLive = (c) => c.is_published === true && c.is_expired !== true;
+  const activeCount = state.catalogs.filter(isLive).length;
+  const inactiveCount = state.catalogs.length - activeCount;
+  const visibleCatalogs = state.catalogs.filter((c) => {
+    if (statusFilter === 'ativos') return isLive(c);
+    if (statusFilter === 'inativos') return !isLive(c);
+    return true;
+  });
+  const statusTabs = [
+    { id: 'todos', label: `Todos (${state.catalogs.length})` },
+    { id: 'ativos', label: `Ativos (${activeCount})` },
+    { id: 'inativos', label: `Inativos (${inactiveCount})` },
+  ];
+  const filterHtml =
+    state.catalogs.length === 0
+      ? ''
+      : `
+      <div class="tabs-scroll" role="tablist" aria-label="Filtrar catalogos por status">
+        ${statusTabs
+          .map(
+            (t) => `<button type="button" role="tab" aria-selected="${statusFilter === t.id}" class="tab-chip ${statusFilter === t.id ? 'active' : ''}" data-cat-status-filter="${t.id}">${t.label}</button>`
+          )
+          .join('')}
+      </div>`;
+
   const listHtml =
     state.catalogs.length === 0
       ? `<div class="empty-state"><p>Nenhum catalogo cadastrado. Crie seu primeiro catalogo digital para compartilhar na Vitrine Publica!</p></div>`
+      : visibleCatalogs.length === 0
+      ? `<div class="empty-state"><p>Nenhum catalogo ${statusFilter === 'ativos' ? 'ativo' : 'inativo'} no momento.</p></div>`
       : `
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1rem;">
-        ${state.catalogs
+        ${visibleCatalogs
           .map((cat) => {
             const count =
               cat.item_count ??
@@ -2791,15 +2748,20 @@ function paintCatalogsView() {
               cat.product_count ??
               (Array.isArray(cat.items) ? cat.items.length : 0);
             const accent = safeHexAccent(cat.theme_accent);
+            const live = isLive(cat);
+            const expired = cat.is_expired === true;
+            const statusLabel = live ? 'ATIVO' : expired && cat.is_published ? 'EXPIRADO' : 'INATIVO';
+            const statusClass = live ? 'badge-income' : expired && cat.is_published ? 'badge-warning' : 'badge-neutral';
+            const toggleLabel = expired ? 'Reativar' : cat.is_published ? 'Desativar' : 'Ativar';
             return `
               <article class="card" style="border-top:4px solid ${escapeHtml(accent)};display:flex;flex-direction:column;justify-content:space-between;gap:0.85rem;">
                 <div>
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.45rem;">
-                    <span class="badge ${cat.is_published ? 'badge-income' : 'badge-neutral'}">
-                      [${cat.is_published ? 'PUBLICADO' : 'RASCUNHO'}]
+                    <span class="badge ${statusClass}">
+                      [${statusLabel}]
                     </span>
                     <span style="font-size:0.8rem;color:var(--text-muted);">
-                      ${cat.valid_until ? `Valido ate ${escapeHtml(formatDateBR(cat.valid_until))}` : 'Sem expiracao'}
+                      ${cat.valid_until ? `${expired ? 'Venceu em' : 'Valido ate'} ${escapeHtml(formatDateBR(cat.valid_until))}` : 'Sem expiracao'}
                     </span>
                   </div>
                   <h2 style="margin:0;font-size:1.12rem;">${escapeHtml(cat.title)}</h2>
@@ -2815,13 +2777,19 @@ function paintCatalogsView() {
 
                 <div style="display:flex;flex-wrap:wrap;gap:0.45rem;padding-top:0.75rem;border-top:1px solid var(--border-color);">
                   ${
-                    cat.is_published
+                    live
                       ? `<a href="#vitrine/${encodeURIComponent(cat.slug)}" class="btn btn-outline btn-sm">Abrir na Vitrine</a>`
                       : ''
                   }
                   <button type="button" class="btn btn-secondary btn-sm" data-cat-images="${escapeHtml(cat.id)}">Imagens</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-export-cat-pdf="${escapeHtml(cat.id)}" data-export-cat-slug="${escapeHtml(cat.slug)}">Exportar PDF</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-copy-cat-link="${escapeHtml(cat.slug)}">Copiar Link</button>
+                  ${
+                    live
+                      ? `<button type="button" class="btn btn-outline btn-sm btn-wa" data-send-cat-wa="${escapeHtml(cat.id)}">${WA_ICON_SVG}<span>Enviar por WhatsApp</span></button>`
+                      : ''
+                  }
+                  <button type="button" class="btn ${live ? 'btn-outline' : 'btn-primary'} btn-sm" data-toggle-cat="${escapeHtml(cat.id)}" data-toggle-cat-next="${live ? 'false' : 'true'}" data-toggle-cat-clear-validity="${expired ? 'true' : 'false'}" aria-label="${toggleLabel} catalogo ${escapeHtml(cat.title)}">${toggleLabel}</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-edit-cat="${escapeHtml(cat.id)}">Editar</button>
                   <button type="button" class="btn btn-danger btn-sm" data-del-cat="${escapeHtml(cat.id)}">Excluir</button>
                 </div>
@@ -2845,8 +2813,50 @@ function paintCatalogsView() {
       </div>
     </div>
 
+    ${filterHtml}
     ${listHtml}
   `;
+
+  qsa('[data-cat-status-filter]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.catalogStatusFilter = btn.getAttribute('data-cat-status-filter') || 'todos';
+      paintCatalogsView();
+    });
+  });
+
+  qsa('[data-toggle-cat]', main).forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-toggle-cat');
+      const next = btn.getAttribute('data-toggle-cat-next') === 'true';
+      const clearValidity = next && btn.getAttribute('data-toggle-cat-clear-validity') === 'true';
+      btn.disabled = true;
+      try {
+        // Catalogo vencido so volta a vitrine removendo a data de validade (ou editando-a no formulario)
+        const payload = clearValidity ? { is_published: true, valid_until: null } : { is_published: next };
+        await api.updateCatalog(id, payload);
+        const cat = state.catalogs.find((x) => String(x.id) === String(id));
+        if (cat) {
+          cat.is_published = next;
+          if (clearValidity) {
+            cat.valid_until = null;
+            cat.is_expired = false;
+          }
+        }
+        showToast(
+          clearValidity
+            ? 'Catalogo reativado sem data de validade. Edite o catalogo para definir uma nova data.'
+            : next
+            ? 'Catalogo ativado: visivel na Vitrine Publica.'
+            : 'Catalogo desativado: oculto da Vitrine Publica.',
+          'success'
+        );
+        paintCatalogsView();
+      } catch (err) {
+        showToast(`Erro ao alterar status do catalogo: ${err.message}`, 'error');
+        btn.disabled = false;
+      }
+    });
+  });
 
   qs('#btn-export-all-pdf', main)?.addEventListener('click', () => {
     triggerAdminCatalogExport({ catalogId: null, format: 'html', slugName: 'catalogo-completo-doce-luz' });
@@ -2902,6 +2912,14 @@ function paintCatalogsView() {
     });
   });
 
+  qsa('[data-send-cat-wa]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-send-cat-wa');
+      const cat = state.catalogs.find((x) => String(x.id) === String(id));
+      if (cat) openCatalogWhatsAppModal(cat);
+    });
+  });
+
   qsa('[data-edit-cat]', main).forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-edit-cat');
@@ -2935,6 +2953,73 @@ function paintCatalogsView() {
         },
       });
     });
+  });
+}
+
+async function openCatalogWhatsAppModal(cat) {
+  let customers = Array.isArray(state.customers) ? state.customers : [];
+  if (customers.length === 0) {
+    try {
+      customers = unwrapList(await api.getCustomers(), ['customers']);
+      state.customers = customers;
+    } catch {
+      customers = [];
+    }
+  }
+  const withPhone = customers.filter((c) => c.is_active !== false && c.phone);
+  const url = `${window.location.origin}/#vitrine/${encodeURIComponent(cat.slug)}`;
+
+  const html = `
+    <div class="form-grid">
+      <div>
+        <label for="cat-wa-customer">Cliente</label>
+        <select id="cat-wa-customer">
+          <option value="">Digitar telefone manualmente</option>
+          ${withPhone
+            .map((c, i) => `<option value="${i}">${escapeHtml(c.name)} - ${escapeHtml(c.phone)}</option>`)
+            .join('')}
+        </select>
+      </div>
+      <div>
+        <label for="cat-wa-phone">Telefone (com DDD)</label>
+        <input type="tel" id="cat-wa-phone" inputmode="tel" placeholder="(49) 99999-9999" autocomplete="off">
+      </div>
+      <p id="cat-wa-hint" class="text-muted-sm" style="margin:0;"></p>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" data-close-modal>Fechar</button>
+        <span id="cat-wa-slot"></span>
+      </div>
+    </div>
+  `;
+
+  openModal(`Enviar catalogo - ${cat.title}`, html, (container) => {
+    qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+    const select = qs('#cat-wa-customer', container);
+    const phoneInput = qs('#cat-wa-phone', container);
+    const slot = qs('#cat-wa-slot', container);
+    const hint = qs('#cat-wa-hint', container);
+
+    function refresh() {
+      const idx = select.value === '' ? -1 : Number(select.value);
+      const selected = idx >= 0 ? withPhone[idx] : null;
+      const message = mensagemCatalogo({ nomeCliente: selected?.name || '', titulo: cat.title, url });
+      slot.innerHTML = renderWaButton({
+        phone: phoneInput.value,
+        message,
+        label: 'Enviar por WhatsApp',
+        extraClass: 'btn-primary',
+      });
+      const ok = Boolean(normalizeBrPhoneForWa(phoneInput.value));
+      hint.textContent = ok ? '' : 'Informe um telefone valido com DDD para habilitar o envio.';
+    }
+
+    select.addEventListener('change', () => {
+      const idx = select.value === '' ? -1 : Number(select.value);
+      phoneInput.value = idx >= 0 ? withPhone[idx].phone || '' : '';
+      refresh();
+    });
+    phoneInput.addEventListener('input', refresh);
+    refresh();
   });
 }
 
@@ -3054,7 +3139,7 @@ function openCatalogModal(catalog = null) {
 
       <label class="checkbox-row">
         <input type="checkbox" id="cat-published" ${catalog?.is_published !== false ? 'checked' : ''}>
-        <span>Publicar imediatamente na Vitrine Publica (#vitrine)</span>
+        <span>Catalogo ativo (visivel na Vitrine Publica #vitrine)</span>
       </label>
 
       <div>
@@ -3103,14 +3188,20 @@ function openCatalogModal(catalog = null) {
         const file = fileInp.files?.[0];
         if (!file || !pid) return;
         try {
-          showToast('Enviando imagem do produto...', 'info');
-          const res = await api.uploadProductImage(file);
+          showToast('Otimizando imagem do produto em alta qualidade...', 'info');
+          const prepared = await prepareHighQualityUpload(file);
+          const res = await api.uploadProductImage(prepared.file);
           const urlInp = qs(`[data-cat-img-url="${CSS.escape(pid)}"]`, container);
           if (urlInp) urlInp.value = res.image_url;
           syncRowThumb(pid, res.image_url);
           const includeEl = qs(`[data-cat-include="${CSS.escape(pid)}"]`, container);
           if (includeEl && !includeEl.checked) includeEl.checked = true;
-          showToast('Imagem carregada! Clique em Salvar Catalogo para confirmar.', 'success');
+          showToast(
+            prepared.lowResWarning
+              ? 'Imagem carregada (resolucao baixa <500px). Clique em Salvar Catalogo.'
+              : `Imagem carregada (${prepared.summary})! Clique em Salvar Catalogo para confirmar.`,
+            'success',
+          );
         } catch (err) {
           showToast(`Falha no upload: ${err.message}`, 'error');
         }
@@ -3233,8 +3324,17 @@ async function handleRouteChange() {
   }
 
   if (parsed.view === 'login' && hasToken) {
-    navigateTo('#painel');
+    navigateTo(`#${getDefaultAdminView(state.admin)}`);
     return;
+  }
+
+  if (!PUBLIC_VIEWS.has(parsed.view) && hasToken) {
+    const allowedViews = getAllowedViews(state.admin);
+    if (allowedViews !== null && !allowedViews.includes(parsed.view)) {
+      showToast('[ALERTA] Seu perfil nao tem acesso a esta tela.', 'error');
+      navigateTo(`#${getDefaultAdminView(state.admin)}`);
+      return;
+    }
   }
 
   state.currentView = parsed.view;
@@ -3244,6 +3344,9 @@ async function handleRouteChange() {
   switch (parsed.view) {
     case 'vitrine':
       await renderVitrineView(parsed.slug);
+      break;
+    case 'contato':
+      renderContactView(getStoreViewCtx());
       break;
     case 'conta':
       await renderAccountView(getStoreViewCtx());
@@ -3256,6 +3359,12 @@ async function handleRouteChange() {
       break;
     case 'login':
       renderLoginView();
+      break;
+    case 'hoje':
+      await renderTodayView(getStoreViewCtx());
+      break;
+    case 'redefinir-senha':
+      renderResetPasswordView();
       break;
     case 'painel':
       await renderDashboardView();

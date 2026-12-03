@@ -39,6 +39,12 @@ services:
         value: pedidos@doceluzvelas.com.br
       - key: PAYMENT_MODE
         value: simulated
+      - key: PIX_KEY
+        sync: false
+      - key: PIX_MERCHANT_NAME
+        value: Doce Luz Velas
+      - key: PIX_MERCHANT_CITY
+        value: Sao Paulo
       - key: TRUST_PROXY_HOPS
         value: "1"
       - key: WHATSAPP_MODE

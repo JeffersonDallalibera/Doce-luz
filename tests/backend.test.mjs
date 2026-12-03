@@ -412,6 +412,16 @@ describe('[BACKEND] Ciclo de vida da loja, senha, LGPD e webhook', () => {
   });
   after(() => ctx.close());
 
+  it('[OK] com Mercado Pago ativo a baixa manual e recusada (evita cobranca dupla)', async () => {
+    const { order } = await registerAndOrder('baixa.mp@cliente.com.br', 1);
+    const res = await ctx.call('POST', `/api/admin/store-orders/${order.id}/confirm-payment`, {
+      token: adminToken,
+      body: { method: 'PIX' },
+    });
+    assert.equal(res.status, 409);
+    assert.match(res.json.error, /Mercado Pago/);
+  });
+
   it('[OK] cadastro com aceite registra consentimento LGPD e rejeita aceite falso', async () => {
     const bad = await ctx.call('POST', '/api/store/auth/register', {
       body: { name: 'Sem Aceite', email: 'semaceite@cliente.com.br', phone: '11955554444', password: 'Ciclo2026x', accept_terms: false },
@@ -1444,6 +1454,118 @@ describe('[BACKEND] Contato publico e vitrine sem dados internos', () => {
       assert.equal(after.find((i) => i.product_id === items[0].product_id).in_stock, false);
     } finally {
       await ctx.close();
+    }
+  });
+});
+
+describe('[BACKEND] Pagamento simulado bloqueado em producao e baixa manual', () => {
+  let ctx;
+  let adminToken;
+  let catalog;
+
+  async function orderAs(email) {
+    const reg = await ctx.call('POST', '/api/store/auth/register', {
+      body: { name: 'Cliente Manual', email, phone: '11955550000', password: 'Manual2026x', accept_terms: true },
+    });
+    assert.equal(reg.status, 201, reg.text);
+    const res = await ctx.call('POST', '/api/store/orders', {
+      token: reg.json.token,
+      body: {
+        catalog_slug: catalog.slug,
+        payment_method: 'PIX',
+        delivery_method: 'RETIRADA',
+        items: [{ product_id: catalog.items[0].product_id, quantity: 1 }],
+      },
+    });
+    assert.equal(res.status, 201, res.text);
+    return { token: reg.json.token, order: res.json.order };
+  }
+
+  before(async () => {
+    ctx = await startServer({
+      nodeEnv: 'production',
+      orderExpiryMinutes: 60,
+      manualPaymentInstructions: 'Pix: financeiro@doceluz.com.br',
+    });
+    adminToken = (await ctx.call('POST', '/api/auth/login', { body: { email: ADMIN.email, password: ADMIN.password } })).json.token;
+    const slug = (await ctx.call('GET', '/api/public/catalogs')).json.catalogs[0].slug;
+    catalog = (await ctx.call('GET', `/api/public/catalogs/${slug}`)).json.catalog;
+  });
+  after(() => ctx.close());
+
+  it('[OK] config da loja informa modo manual, instrucoes e prazo minimo de 24h', async () => {
+    const cfg = (await ctx.call('GET', '/api/store/config')).json;
+    assert.equal(cfg.paymentMode, 'manual');
+    assert.equal(cfg.onlinePayment, false);
+    assert.equal(cfg.manualPaymentInstructions, 'Pix: financeiro@doceluz.com.br');
+    assert.equal(cfg.orderExpiryMinutes, 1440);
+  });
+
+  it('[OK] cliente nao consegue aprovar pagamento simulado em producao (pedido segue PENDENTE)', async () => {
+    const { token, order } = await orderAs('manual1@cliente.com.br');
+    const pay = await ctx.call('POST', `/api/store/orders/${order.id}/pay`, {
+      token,
+      body: { method: 'PIX' },
+    });
+    assert.equal(pay.status, 409);
+    assert.match(pay.json.error, /Pagamento online indisponivel/);
+    const mine = await ctx.call('GET', `/api/store/orders/${order.id}`, { token });
+    assert.equal(mine.json.order.status, 'PENDENTE');
+    assert.equal(ctx.store.listNotifications({ orderId: order.id }).some((n) => n.event_type === 'PAGAMENTO_APROVADO'), false);
+  });
+
+  it('[OK] equipe da baixa manual: pedido PAGO, pagamento MANUAL, e-mails e regras de conflito', async () => {
+    const { order } = await orderAs('manual2@cliente.com.br');
+    const anon = await ctx.call('POST', `/api/admin/store-orders/${order.id}/confirm-payment`, { body: { method: 'PIX' } });
+    assert.equal(anon.status, 401);
+    const invalid = await ctx.call('POST', `/api/admin/store-orders/${order.id}/confirm-payment`, {
+      token: adminToken,
+      body: { method: 'DINHEIRO' },
+    });
+    assert.equal(invalid.status, 400);
+
+    const ok = await ctx.call('POST', `/api/admin/store-orders/${order.id}/confirm-payment`, {
+      token: adminToken,
+      body: { method: 'PIX', reference: 'E12345678202612021200' },
+    });
+    assert.equal(ok.status, 200, ok.text);
+    assert.equal(ok.json.order.status, 'PAGO');
+    assert.equal(ok.json.payment.provider, 'MANUAL');
+    assert.equal(ok.json.payment.status, 'APROVADO');
+    assert.equal(ok.json.payment.provider_ref, 'E12345678202612021200');
+    const mails = ctx.store.listNotifications({ orderId: order.id }).map((n) => n.event_type);
+    assert.ok(mails.includes('PAGAMENTO_APROVADO'));
+    assert.ok(mails.includes('PAGAMENTO_CONFIRMADO'));
+
+    const again = await ctx.call('POST', `/api/admin/store-orders/${order.id}/confirm-payment`, {
+      token: adminToken,
+      body: { method: 'PIX' },
+    });
+    assert.equal(again.status, 409);
+    const other = await orderAs('manual3@cliente.com.br');
+    const dupRef = await ctx.call('POST', `/api/admin/store-orders/${other.order.id}/confirm-payment`, {
+      token: adminToken,
+      body: { method: 'PIX', reference: 'E12345678202612021200' },
+    });
+    assert.equal(dupRef.status, 409);
+    assert.match(dupRef.json.error, /referencia/);
+
+    const missing = await ctx.call('POST', '/api/admin/store-orders/nao-existe/confirm-payment', {
+      token: adminToken,
+      body: { method: 'PIX' },
+    });
+    assert.equal(missing.status, 404);
+  });
+
+  it('[OK] fora de producao o modo simulado continua disponivel para desenvolvimento', async () => {
+    const dev = await startServer({ nodeEnv: 'development' });
+    try {
+      const cfg = (await dev.call('GET', '/api/store/config')).json;
+      assert.equal(cfg.paymentMode, 'simulated');
+      assert.equal(cfg.onlinePayment, true);
+      assert.equal(cfg.manualPaymentInstructions, '');
+    } finally {
+      dev.close();
     }
   });
 });

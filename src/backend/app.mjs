@@ -48,6 +48,7 @@ import {
   validatePasswordResetRequestInput,
   validatePasswordResetConfirmInput,
   validateStoreOrderStatusInput,
+  validateManualPaymentInput,
   validateAccountDeletionInput,
   validateImageUploadPayload,
   IMAGE_UPLOAD_MAX_BYTES,
@@ -147,6 +148,8 @@ export function createApp({
   loginRateLimit = { windowMs: 15 * 60 * 1000, maxRequests: 10 },
   payments = {},
   orderExpiryMinutes = Number(process.env.ORDER_EXPIRY_MINUTES) || 0,
+  manualPaymentExpiryMinutes = Number(process.env.MANUAL_PAYMENT_EXPIRY_MINUTES) || 1440,
+  manualPaymentInstructions = process.env.MANUAL_PAYMENT_INSTRUCTIONS || '',
   policyVersion = process.env.PRIVACY_POLICY_VERSION || '1.0',
   persistence = null,
   assetsDir = DEFAULT_ASSETS_DIR,
@@ -186,6 +189,18 @@ export function createApp({
   if (paymentMode === 'mercadopago' && !mercadoPago) {
     throw new Error('PAYMENT_MODE=mercadopago exige o cliente Mercado Pago configurado (MP_ACCESS_TOKEN).');
   }
+  // Pagamento simulado NUNCA aprova pedidos em producao: sem gateway real o pedido fica
+  // PENDENTE e a equipe da baixa manual apos conferir o credito (POST .../confirm-payment).
+  const effectivePaymentMode =
+    paymentMode === 'mercadopago' ? 'mercadopago' : isProduction ? 'manual' : 'simulated';
+  // Na baixa manual a equipe precisa de tempo para conferir: prazo minimo antes de cancelar.
+  const effectiveOrderExpiryMinutes =
+    effectivePaymentMode === 'manual' && orderExpiryMinutes > 0
+      ? Math.max(orderExpiryMinutes, manualPaymentExpiryMinutes)
+      : orderExpiryMinutes;
+  const paymentInstructions = String(manualPaymentInstructions || '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .slice(0, 500);
   const resolvedStore = store || createMemoryStore({ adminSeed });
   const secret =
     typeof authSecret === 'string' && authSecret.length > 0
@@ -539,10 +554,12 @@ export function createApp({
 
   /* Loja Online - Pedidos e Pagamento */
   route('GET', '/api/store/config', () => ({
-    paymentMode,
+    paymentMode: effectivePaymentMode,
+    onlinePayment: effectivePaymentMode !== 'manual',
+    manualPaymentInstructions: effectivePaymentMode === 'manual' ? paymentInstructions : '',
     paymentMethods: ['PIX', 'CARTAO_CREDITO', 'CARTAO_DEBITO', 'BOLETO'],
     deliveryMethods: ['RETIRADA', 'ENTREGA'],
-    orderExpiryMinutes,
+    orderExpiryMinutes: effectiveOrderExpiryMinutes,
     policyVersion,
     pixEnabled,
   }));
@@ -598,6 +615,12 @@ export function createApp({
     const existing = resolvedStore.getStoreOrderForAccount(params.id, session.accountId);
     if (!existing) {
       throw new HttpError(404, 'Pedido nao encontrado.');
+    }
+    if (effectivePaymentMode === 'manual') {
+      throw new HttpError(
+        409,
+        'Pagamento online indisponivel. Seu pedido esta registrado e aguarda a confirmacao do pagamento pela loja.'
+      );
     }
     if (paymentMode === 'mercadopago') {
       if (existing.status !== 'PENDENTE') {
@@ -994,6 +1017,22 @@ export function createApp({
     return { order };
   });
 
+  route('POST', '/api/admin/store-orders/:id/confirm-payment', async ({ req, params }) => {
+    const { actor } = requireAdmin(req);
+    if (effectivePaymentMode === 'mercadopago') {
+      // Com gateway ativo a confirmacao vem do webhook; baixa manual poderia cobrar o cliente duas vezes.
+      throw new HttpError(409, 'Com o Mercado Pago ativo a confirmacao do pagamento e automatica.');
+    }
+    const data = assertValid(validateManualPaymentInput(await readJsonBody(req, 4 * 1024)));
+    const result = s.confirmStorePaymentManually(params.id, data, actor);
+    try {
+      await resolvedMailer.notifyPaymentApproved(result.order, result.payment, s.getStoreOrderContact(params.id));
+    } catch (err) {
+      console.error(`[ERRO] Falha ao notificar pagamento confirmado: ${err?.message || err}`);
+    }
+    return result;
+  });
+
   route('POST', '/api/admin/store-orders/:id/cancel', async ({ req, params }) => {
     const { actor } = requireAdmin(req);
     const body = await readJsonBody(req, 8 * 1024);
@@ -1052,7 +1091,7 @@ export function createApp({
    * Cancela pedidos da loja nao pagos dentro do prazo e notifica os envolvidos.
    * Executado periodicamente pelo server.mjs quando ORDER_EXPIRY_MINUTES > 0.
    */
-  async function runOrderExpiry(maxAgeMinutes = orderExpiryMinutes, now = new Date()) {
+  async function runOrderExpiry(maxAgeMinutes = effectiveOrderExpiryMinutes, now = new Date()) {
     if (!maxAgeMinutes || maxAgeMinutes <= 0) return [];
     const expired = s.expireUnpaidOrders(maxAgeMinutes, now);
     if (persistence && expired.length > 0) {
@@ -1229,6 +1268,12 @@ export function createApp({
     store: resolvedStore,
     mailer: resolvedMailer,
     runOrderExpiry,
-    config: { tokenTtlSeconds, staticDir: staticRoot, publicBaseUrl, paymentMode, orderExpiryMinutes },
+    config: {
+      tokenTtlSeconds,
+      staticDir: staticRoot,
+      publicBaseUrl,
+      paymentMode: effectivePaymentMode,
+      orderExpiryMinutes: effectiveOrderExpiryMinutes,
+    },
   };
 }

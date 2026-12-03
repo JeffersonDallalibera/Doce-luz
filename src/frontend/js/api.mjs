@@ -586,6 +586,14 @@ export async function cancelAdminStoreOrder(id, reason) {
   });
 }
 
+export async function confirmStoreOrderPayment(id, payload) {
+  return request(`/api/admin/store-orders/${encodeURIComponent(id)}/confirm-payment`, {
+    method: 'POST',
+    body: payload,
+    auth: true,
+  });
+}
+
 /* --- Upload de Imagens e Exportacao do Catalogo (Somente Admin) --- */
 
 export async function uploadProductImage(originalFile) {
@@ -804,6 +812,7 @@ export const api = {
   getAdminStoreOrders,
   updateAdminStoreOrderStatus,
   cancelAdminStoreOrder,
+  confirmStoreOrderPayment,
   uploadProductImage,
   fetchCatalogExport,
   getStockOverview,

@@ -1105,6 +1105,35 @@ export function validatePasswordResetConfirmInput(body) {
  * Valida atualizacao de status de atendimento de pedido da loja (Admin).
  * @param {unknown} body
  */
+const MANUAL_PAYMENT_METHODS = new Set(['PIX', 'CARTAO_CREDITO', 'CARTAO_DEBITO', 'BOLETO']);
+
+/**
+ * Valida a baixa manual de pagamento de pedido da loja (equipe confere o credito no banco).
+ * @param {unknown} body
+ */
+export function validateManualPaymentInput(body) {
+  if (!isPlainObject(body)) {
+    return { ok: false, errors: ['Payload JSON invalido: esperado um objeto.'] };
+  }
+  const errors = [];
+  const method = typeof body.method === 'string' ? body.method.trim().toUpperCase() : '';
+  if (!MANUAL_PAYMENT_METHODS.has(method)) {
+    errors.push("O campo 'method' deve ser um de: PIX, CARTAO_CREDITO, CARTAO_DEBITO, BOLETO.");
+  }
+  let reference = null;
+  if (body.reference !== undefined && body.reference !== null && body.reference !== '') {
+    if (typeof body.reference !== 'string' || hasDangerousPayload(body.reference)) {
+      errors.push("O campo 'reference' e invalido.");
+    } else {
+      reference = sanitizeText(body.reference, 80) || null;
+    }
+  }
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+  return { ok: true, data: { method, reference }, errors: [] };
+}
+
 export function validateStoreOrderStatusInput(body) {
   if (!isPlainObject(body)) {
     return { ok: false, errors: ['Payload JSON invalido: esperado um objeto.'] };

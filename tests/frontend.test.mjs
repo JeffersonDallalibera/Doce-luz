@@ -554,6 +554,25 @@ test('[FRONTEND] Acesso por perfil, recuperacao de senha admin e aba Perfis e Pe
   assert.match(appJs, /Seu perfil nao tem acesso a esta tela/);
 });
 
+test('[FRONTEND] Pagamento manual - api.mjs, tela do cliente e confirmacao admin', () => {
+  const apiSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js/api.mjs'), 'utf8');
+  const viewsSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js/store-views.mjs'), 'utf8');
+
+  assert.match(apiSrc, /export async function confirmStoreOrderPayment\(/);
+  assert.match(apiSrc, /confirm-payment/);
+  assert.match(apiSrc, /^\s+confirmStoreOrderPayment,/m);
+
+  assert.match(viewsSrc, /config\.onlinePayment === false/);
+  assert.match(viewsSrc, /manualPaymentInstructions/);
+  assert.match(viewsSrc, /white-space:pre-line/);
+
+  assert.match(viewsSrc, /data-admin-order-confirm-pay/);
+  assert.match(viewsSrc, /Confirmar pagamento/);
+  assert.match(viewsSrc, /confirm-pay-reference/);
+  assert.match(viewsSrc, /api\.confirmStoreOrderPayment\(/);
+  assert.match(viewsSrc, /\[ALERTA\] Confirme somente apos ver o valor creditado na conta\./);
+});
+
 test('[FRONTEND] Auditoria estrita ZERO EMOJIS em todos os arquivos de src/frontend/ e tests/frontend.test.mjs', () => {
   const allFrontendFiles = listFilesRecursive(FRONTEND_DIR);
   assert.ok(allFrontendFiles.length >= 7, 'Todos os 7 arquivos do frontend devem estar presentes');

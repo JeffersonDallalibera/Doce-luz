@@ -3337,6 +3337,8 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     return list.slice(0, Math.max(1, Math.min(Number(limit) || 80, 300)));
   }
 
+const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com']);
+
   function listAdminUsers() {
     return [...tables.admin_users.values()]
       .map(sanitizeAdminPublic)
@@ -3398,8 +3400,23 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     if (data.email !== undefined && findAdminByEmailNormalized(data.email, key)) {
       throw new StoreError('Outro administrador ja utiliza este e-mail.', 409, 'DUPLICATE_ADMIN_EMAIL');
     }
+    const isPermanent = PERMANENT_ADMIN_EMAILS.has(String(existing.email || '').toLowerCase());
+    if (isPermanent) {
+      if (data.is_active === false) {
+        throw new StoreError('Este administrador e permanente e nao pode ser desativado.', 409, 'PERMANENT_ADMIN_PROTECTED');
+      }
+      if (data.role !== undefined && data.role !== 'ADMIN') {
+        throw new StoreError('Este administrador e permanente e deve manter o perfil ADMIN.', 409, 'PERMANENT_ADMIN_PROTECTED');
+      }
+      if (data.email !== undefined && data.email.toLowerCase() !== existing.email.toLowerCase()) {
+        throw new StoreError('O e-mail do administrador permanente nao pode ser alterado.', 409, 'PERMANENT_ADMIN_PROTECTED');
+      }
+    }
     if (data.is_active === false) {
-      if (actor.adminId && actor.adminId === key) {
+      if (PERMANENT_ADMIN_EMAILS.has(String(existing.email || '').toLowerCase())) {
+      throw new StoreError('Este administrador e permanente e nao pode ser excluido.', 409, 'PERMANENT_ADMIN_PROTECTED');
+    }
+    if (actor.adminId && actor.adminId === key) {
         throw new StoreError('Voce nao pode desativar a propria conta administrativa.', 409, 'CANNOT_DEACTIVATE_SELF');
       }
       if (countActiveAdmins(key) === 0) {
@@ -3432,6 +3449,9 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     const existing = tables.admin_users.get(key);
     if (!existing) {
       throw new StoreError('Administrador nao encontrado.', 404, 'ADMIN_NOT_FOUND');
+    }
+    if (PERMANENT_ADMIN_EMAILS.has(String(existing.email || '').toLowerCase())) {
+      throw new StoreError('Este administrador e permanente e nao pode ser excluido.', 409, 'PERMANENT_ADMIN_PROTECTED');
     }
     if (actor.adminId && actor.adminId === key) {
       throw new StoreError('Voce nao pode excluir a propria conta administrativa.', 409, 'CANNOT_DELETE_SELF');

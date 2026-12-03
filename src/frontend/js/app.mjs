@@ -874,7 +874,7 @@ function renderLoginView() {
         <form id="login-form" class="form-grid" novalidate>
           <div>
             <label for="login-email">E-mail Administrativo</label>
-            <input type="email" id="login-email" name="email" autocomplete="username" required placeholder="admin@doceluz.com.br">
+            <input type="email" id="login-email" name="email" autocomplete="username" required placeholder="seuemail@doceluzvelas.com.br">
           </div>
           <div>
             <label for="login-password">Senha</label>
@@ -884,15 +884,6 @@ function renderLoginView() {
             Entrar no Painel
           </button>
         </form>
-
-        <div class="credential-hint">
-          <div style="font-weight:700;margin-bottom:0.25rem;">[INFO] Credenciais padrao de homologacao:</div>
-          <div>E-mail: <code>admin@doceluz.com.br</code></div>
-          <div>Senha: <code>DoceLuz@2026!Admin</code></div>
-          <button type="button" id="btn-fill-demo" class="btn btn-secondary btn-sm btn-block" style="margin-top:0.6rem;">
-            Preencher Credenciais de Homologacao
-          </button>
-        </div>
 
         <div style="margin-top:1.1rem;padding-top:1rem;border-top:1px solid var(--border-color);text-align:center;">
           <a href="#vitrine" class="btn btn-outline btn-block">
@@ -907,12 +898,6 @@ function renderLoginView() {
   const passInput = qs('#login-password', main);
   const errorBanner = qs('#login-error-banner', main);
   const submitBtn = qs('#btn-login-submit', main);
-
-  qs('#btn-fill-demo', main)?.addEventListener('click', () => {
-    if (emailInput) emailInput.value = 'admin@doceluz.com.br';
-    if (passInput) passInput.value = 'DoceLuz@2026!Admin';
-    errorBanner?.classList.add('hidden');
-  });
 
   qs('#login-form', main)?.addEventListener('submit', async (e) => {
     e.preventDefault();

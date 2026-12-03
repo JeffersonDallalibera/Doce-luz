@@ -32,6 +32,12 @@ import {
   formatDateBR,
   formatPaymentMethodLabel,
 } from './formatters.mjs';
+import {
+  mensagemCobranca,
+  mensagemConfirmacaoPedido,
+  mensagemPedidoPronto,
+  renderWaButton,
+} from './whatsapp-links.mjs';
 
 function formatDateTimeShort(iso) {
   if (!iso) return '-';
@@ -1084,6 +1090,15 @@ export async function renderAdminStoreOrdersView(ctx) {
                       : `<span class="text-muted-sm">Pedido cancelado (estoque estornado).</span>`
                   }
                 </div>
+                ${
+                  o.status !== 'CANCELADO'
+                    ? `<div class="wa-actions" style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.55rem;">
+                        ${renderWaButton({ phone: o.customer_phone, message: mensagemConfirmacaoPedido(o), label: 'WhatsApp: Confirmar' })}
+                        ${renderWaButton({ phone: o.customer_phone, message: mensagemPedidoPronto(o), label: 'WhatsApp: Pronto' })}
+                        ${o.status === 'PENDENTE' ? renderWaButton({ phone: o.customer_phone, message: mensagemCobranca(o), label: 'WhatsApp: Cobrar' }) : ''}
+                      </div>`
+                    : ''
+                }
               </article>
             `
               )

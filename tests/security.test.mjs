@@ -835,6 +835,49 @@ describe('[SECURITY] Recuperacao de senha, LGPD, status de pedido e webhook', ()
   });
 });
 
+describe('[SECURITY] Permissoes por perfil (permissions.mjs)', async () => {
+  const perms = await import('../src/backend/security/permissions.mjs');
+
+  test('[OK] rota administrativa desconhecida e fail-closed (somente ADMIN)', () => {
+    assert.equal(perms.canAccessRoute('ADMIN', 'GET', '/api/rota-inexistente'), true);
+    assert.equal(perms.canAccessRoute('MANAGER', 'GET', '/api/rota-inexistente'), false);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'POST', '/api/rota-inexistente'), false);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'DELETE', '/api/admin/qualquer-coisa'), false);
+  });
+
+  test('[OK] regras por perfil em rotas conhecidas', () => {
+    assert.equal(perms.canAccessRoute('OPERATOR', 'GET', '/api/dashboard'), false);
+    assert.equal(perms.canAccessRoute('MANAGER', 'GET', '/api/dashboard'), true);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'GET', '/api/products'), true);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'POST', '/api/products'), false);
+    assert.equal(perms.canAccessRoute('MANAGER', 'GET', '/api/admin-users'), false);
+    assert.equal(perms.canAccessRoute('ADMIN', 'GET', '/api/admin-users'), true);
+    assert.equal(perms.canAccessRoute('OPERATOR', 'GET', '/api/auth/me'), true);
+  });
+
+  test('[OK] normalizeAdminRole aceita aliases e rejeita valores invalidos', () => {
+    assert.equal(perms.normalizeAdminRole('operador'), 'OPERATOR');
+    assert.equal(perms.normalizeAdminRole(' OPERADOR '), 'OPERATOR');
+    assert.equal(perms.normalizeAdminRole('gerente'), 'MANAGER');
+    assert.equal(perms.normalizeAdminRole('Administrador'), 'ADMIN');
+    assert.equal(perms.normalizeAdminRole('ADMIN'), 'ADMIN');
+    assert.equal(perms.normalizeAdminRole('ROOT'), null);
+    assert.equal(perms.normalizeAdminRole(''), null);
+    assert.equal(perms.normalizeAdminRole(undefined), null);
+    assert.equal(perms.normalizeAdminRole(42), null);
+  });
+
+  test('[OK] matriz de permissoes contem os 3 perfis e views por perfil', () => {
+    const matrix = perms.buildPermissionMatrix();
+    assert.deepEqual(matrix.roles.map((r) => r.role).sort(), ['ADMIN', 'MANAGER', 'OPERATOR']);
+    assert.ok(matrix.permissions.length > 0);
+    assert.ok(matrix.permissions.every((p) => p.roles.includes('ADMIN')));
+    assert.equal(perms.listRoleViews('OPERATOR').includes('usuarios'), false);
+    assert.equal(perms.listRoleViews('OPERATOR').includes('painel'), false);
+    assert.ok(perms.listRoleViews('ADMIN').includes('usuarios'));
+  });
+});
+
 import {
   crc16Ccitt,
   buildPixPayload,
@@ -931,5 +974,17 @@ describe('[SECURITY] Encoder QR Code', () => {
     assert.ok(svg.startsWith('<svg'));
     assert.equal(svg.match(/<path/g).length, 1);
     assert.ok(svg.includes('crispEdges'));
+  });
+});
+
+describe('[SECURITY] Permissoes das rotas Hoje e Pix', () => {
+  test('[OK] /api/today e /api/pix liberados aos tres perfis; financeiro segue restrito', async () => {
+    const { canAccessRoute } = await import('../src/backend/security/permissions.mjs');
+    for (const role of ['ADMIN', 'MANAGER', 'OPERATOR']) {
+      assert.equal(canAccessRoute(role, 'GET', '/api/today'), true);
+      assert.equal(canAccessRoute(role, 'GET', '/api/pix'), true);
+    }
+    assert.equal(canAccessRoute('OPERATOR', 'POST', '/api/pix'), false);
+    assert.equal(canAccessRoute('OPERATOR', 'GET', '/api/financial-entries'), false);
   });
 });

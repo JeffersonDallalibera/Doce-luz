@@ -613,3 +613,259 @@ export async function renderWhatsAppView(ctx) {
 
   await loadAndPaint();
 }
+
+/* ==========================================================================
+   3. Gestao de Administradores (#usuarios)
+   ========================================================================== */
+
+const ADMIN_ROLE_LABELS = {
+  ADMIN: 'Administrador',
+  MANAGER: 'Gerente',
+  OPERATOR: 'Operador',
+};
+
+export async function renderAdminUsersView(ctx) {
+  const { state, qs, qsa, openModal, closeModal, showToast } = ctx;
+  const main = qs('#main-view');
+  if (!main) return;
+
+  let admins = [];
+  let activeTab = 'equipe';
+  let permissionsData = null;
+
+  function paintPermissionsMatrix() {
+    const roles = Array.isArray(permissionsData?.roles) ? permissionsData.roles : [];
+    const perms = Array.isArray(permissionsData?.permissions) ? permissionsData.permissions : [];
+    if (roles.length === 0 || perms.length === 0) {
+      return `<div class="empty-state"><p>Nenhuma permissao disponivel.</p></div>`;
+    }
+    const head = roles.map((r) => `<th scope="col" style="text-align:center;white-space:nowrap;">${escapeHtml(r.label || r.role)}</th>`).join('');
+    const rows = perms
+      .map((p) => {
+        const cells = roles
+          .map((r) => {
+            const has = Array.isArray(p.roles) && p.roles.includes(r.role);
+            return `<td style="text-align:center;white-space:nowrap;">${has ? '[SIM]' : '-'}</td>`;
+          })
+          .join('');
+        return `<tr><th scope="row" style="text-align:left;">${escapeHtml(p.label || p.key)}</th>${cells}</tr>`;
+      })
+      .join('');
+    return `
+      <div class="card" style="padding:0.5rem;">
+        <div class="tabs-scroll" style="overflow-x:auto;" tabindex="0" role="region" aria-label="Matriz de permissoes por perfil">
+          <table style="min-width:520px;width:100%;border-collapse:collapse;">
+            <thead><tr><th scope="col" style="text-align:left;">Permissao</th>${head}</tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  async function loadAndPaint() {
+    main.innerHTML = `<div class="card"><p>[INFO] Carregando administradores...</p></div>`;
+    try {
+      const res = await api.getAdminUsers();
+      admins = Array.isArray(res?.admins) ? res.admins : [];
+      paint();
+    } catch (err) {
+      main.innerHTML = `<div class="alert-banner alert-error">[ERRO] Falha ao carregar administradores: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function openAdminModal(admin = null) {
+    const isEdit = Boolean(admin?.id);
+    const isSelf = isEdit && state.admin?.id && String(state.admin.id) === String(admin.id);
+    const html = `
+      <form id="modal-admin-user-form" class="form-grid">
+        <div id="adm-user-error" class="alert-banner alert-error hidden"></div>
+        <div>
+          <label for="adm-u-name">Nome Completo</label>
+          <input type="text" id="adm-u-name" required minlength="2" maxlength="120" value="${escapeHtml(admin?.name || '')}" placeholder="Ex: Maria Clara" autofocus>
+        </div>
+        <div>
+          <label for="adm-u-email">E-mail de Acesso</label>
+          <input type="email" id="adm-u-email" required maxlength="160" value="${escapeHtml(admin?.email || '')}" placeholder="nome@doceluzvelas.com.br">
+        </div>
+        <div>
+          <label for="adm-u-pass">${isEdit ? 'Nova Senha (deixe em branco para manter a atual)' : 'Senha Inicial (minimo 8 caracteres com letras e numeros)'}</label>
+          <input type="password" id="adm-u-pass" ${isEdit ? '' : 'required minlength="8"'} autocomplete="new-password" placeholder="Ex: DoceLuz2026">
+        </div>
+        <div>
+          <label for="adm-u-role">Perfil</label>
+          <select id="adm-u-role">
+            <option value="ADMIN" ${admin?.role === 'ADMIN' ? 'selected' : ''}>ADMIN (Administrador - acesso total)</option>
+            <option value="MANAGER" ${admin?.role === 'MANAGER' ? 'selected' : ''}>MANAGER (Gerente)</option>
+            <option value="OPERATOR" ${(admin?.role || 'OPERATOR') === 'OPERATOR' ? 'selected' : ''}>OPERATOR (Operador)</option>
+          </select>
+          <p class="text-muted-sm" style="margin:0.35rem 0 0;">
+            Administrador: acesso total, inclusive equipe e acessos. Gerente: tudo, exceto gerir a equipe.
+            Operador: rotina de produtos, clientes, catalogos, pedidos e estoque, sem painel, financeiro e WhatsApp.
+          </p>
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="adm-u-active" ${admin?.is_active !== false ? 'checked' : ''} ${isSelf ? 'disabled' : ''}>
+          <span>Conta ativa${isSelf ? ' (sua conta atual)' : ''}</span>
+        </label>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary" data-close-modal>Cancelar</button>
+          <button type="submit" id="btn-save-adm-user" class="btn btn-primary">${isEdit ? 'Salvar Alteracoes' : 'Cadastrar Administrador'}</button>
+        </div>
+      </form>
+    `;
+
+    openModal(isEdit ? 'Editar Administrador' : 'Novo Administrador', html, (container) => {
+      qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+      qs('#modal-admin-user-form', container)?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const errBox = qs('#adm-user-error', container);
+        const btn = qs('#btn-save-adm-user', container);
+        errBox?.classList.add('hidden');
+        btn.disabled = true;
+
+        const passVal = qs('#adm-u-pass', container).value;
+        const payload = {
+          name: qs('#adm-u-name', container).value.trim(),
+          email: qs('#adm-u-email', container).value.trim().toLowerCase(),
+          role: qs('#adm-u-role', container).value,
+          is_active: Boolean(qs('#adm-u-active', container).checked),
+          ...(passVal ? { password: passVal } : {}),
+        };
+
+        try {
+          if (isEdit) {
+            await api.updateAdminUser(admin.id, payload);
+            showToast('Administrador atualizado com sucesso!', 'success');
+          } else {
+            await api.createAdminUser(payload);
+            showToast('Novo administrador cadastrado!', 'success');
+          }
+          closeModal();
+          loadAndPaint();
+        } catch (err) {
+          if (errBox) {
+            errBox.textContent = `[ERRO] ${err.message}`;
+            errBox.classList.remove('hidden');
+          }
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  function paint() {
+    const currentId = String(state.admin?.id || '');
+    const listHtml =
+      admins.length === 0
+        ? `<div class="empty-state"><p>Nenhum administrador encontrado.</p></div>`
+        : `<div class="orders-list">
+            ${admins
+              .map((a) => {
+                const isSelf = currentId && String(a.id) === currentId;
+                return `
+                  <article class="card" style="padding:0.85rem 1rem;">
+                    <div class="order-card-head">
+                      <div>
+                        <strong>${escapeHtml(a.name)}</strong>
+                        ${isSelf ? '<span class="badge badge-warning" style="margin-left:0.35rem;">[VOCE]</span>' : ''}
+                        <span class="badge ${a.is_active !== false ? 'badge-income' : 'badge-neutral'}" style="margin-left:0.35rem;">[${a.is_active !== false ? 'ATIVO' : 'INATIVO'}]</span>
+                        <span class="badge badge-neutral" style="margin-left:0.35rem;">${escapeHtml(a.role_label || ADMIN_ROLE_LABELS[a.role] || a.role || 'Operador')}</span>
+                        <div class="text-muted-sm">
+                          E-mail: <code>${escapeHtml(a.email)}</code> |
+                          Ultimo acesso: ${escapeHtml(a.last_login_at ? formatDateTimeBR(a.last_login_at) : 'Nunca acessou')}
+                        </div>
+                      </div>
+                      <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+                        <button type="button" class="btn btn-secondary btn-sm" data-edit-adm="${escapeHtml(a.id)}">Editar / Senha</button>
+                        ${
+                          isSelf
+                            ? ''
+                            : `<button type="button" class="btn btn-danger btn-sm" data-del-adm="${escapeHtml(a.id)}">Excluir</button>`
+                        }
+                      </div>
+                    </div>
+                  </article>
+                `;
+              })
+              .join('')}
+          </div>`;
+
+    main.innerHTML = `
+      <div class="page-header">
+        <div class="page-title-group">
+          <h1>Administracao - Equipe e Acessos</h1>
+          <p>Gerencie quem acessa o painel Doce Luz e o que cada perfil pode fazer (senhas protegidas com scrypt).</p>
+        </div>
+        <div class="page-actions">
+          ${activeTab === 'equipe' ? '<button type="button" id="btn-new-adm-user" class="btn btn-primary">+ Novo Administrador</button>' : ''}
+        </div>
+      </div>
+      <div class="tab-bar tabs-scroll" role="tablist" aria-label="Secoes da administracao" style="margin-bottom:1rem;">
+        <button type="button" role="tab" aria-selected="${activeTab === 'equipe'}" class="tab-chip ${activeTab === 'equipe' ? 'active' : ''}" data-adm-tab="equipe">Equipe</button>
+        <button type="button" role="tab" aria-selected="${activeTab === 'perfis'}" class="tab-chip ${activeTab === 'perfis' ? 'active' : ''}" data-adm-tab="perfis">Perfis e Permissoes</button>
+      </div>
+      ${activeTab === 'equipe' ? listHtml : paintPermissionsMatrix()}
+    `;
+
+    qs('#btn-new-adm-user', main)?.addEventListener('click', () => openAdminModal(null));
+
+    qsa('[data-adm-tab]', main).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        activeTab = btn.getAttribute('data-adm-tab');
+        if (activeTab === 'perfis' && !permissionsData) {
+          try {
+            permissionsData = await api.getAdminPermissions();
+          } catch (err) {
+            showToast(`Falha ao carregar permissoes: ${err.message}`, 'error');
+            activeTab = 'equipe';
+          }
+        }
+        paint();
+      });
+    });
+
+    qsa('[data-edit-adm]', main).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-edit-adm');
+        const found = admins.find((x) => String(x.id) === String(id));
+        if (found) openAdminModal(found);
+      });
+    });
+
+    qsa('[data-del-adm]', main).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-del-adm');
+        const found = admins.find((x) => String(x.id) === String(id));
+        const html = `
+          <div class="form-grid">
+            <p style="margin:0;color:var(--text-secondary);">
+              Remover definitivamente o acesso administrativo de <strong>${escapeHtml(found?.email || id)}</strong>?
+            </p>
+            <div class="form-actions">
+              <button type="button" class="btn btn-secondary" data-close-modal>Cancelar</button>
+              <button type="button" id="btn-confirm-del-adm" class="btn btn-danger-solid">Confirmar Exclusao</button>
+            </div>
+          </div>
+        `;
+        openModal('Excluir Administrador', html, (container) => {
+          qs('[data-close-modal]', container)?.addEventListener('click', closeModal);
+          qs('#btn-confirm-del-adm', container)?.addEventListener('click', async (ev) => {
+            ev.target.disabled = true;
+            try {
+              await api.deleteAdminUser(id);
+              closeModal();
+              showToast('Administrador removido com sucesso.', 'info');
+              loadAndPaint();
+            } catch (err) {
+              showToast(`Erro ao excluir: ${err.message}`, 'error');
+              ev.target.disabled = false;
+            }
+          });
+        });
+      });
+    });
+  }
+
+  await loadAndPaint();
+}

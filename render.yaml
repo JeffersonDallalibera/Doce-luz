@@ -48,6 +48,16 @@ services:
       - key: TRUST_PROXY_HOPS
         value: "1"
       - key: WHATSAPP_MODE
-        value: simulated
+        value: evolution
+      - key: EVOLUTION_API_URL
+        sync: false
+      - key: EVOLUTION_INSTANCE
+        value: doceluz
+      - key: EVOLUTION_API_KEY
+        sync: false
+      - key: WHATSAPP_ALLOWED_GROUP_JID
+        value: "120363433889008112@g.us"
+      - key: WHATSAPP_ALLOW_ANY_GROUP_MEMBER
+        value: "true"
       - key: WHATSAPP_WEBHOOK_TOKEN
         generateValue: true

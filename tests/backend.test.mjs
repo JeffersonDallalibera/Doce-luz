@@ -48,6 +48,28 @@ async function startServer(options = {}) {
   return { server, app, store, call, close: () => new Promise((r) => server.close(r)) };
 }
 
+/**
+ * Mailer em modo console com logger capturado: o link de reset nao fica mais na fila
+ * notification_outbox (mascarado por seguranca); em desenvolvimento ele so aparece no console.
+ */
+function captureMail() {
+  const lines = [];
+  return {
+    mail: { mode: 'console', notifyEmail: 'pedidos@doceluzvelas.com.br', logger: { log: (line) => lines.push(String(line)) } },
+    links(recipient, pattern) {
+      const found = [];
+      let current = null;
+      for (const line of lines) {
+        const to = /Para: (\S+) \|/.exec(line);
+        if (to) current = to[1];
+        const m = pattern.exec(line);
+        if (m && line.includes('Link (somente console') && current === recipient) found.push(m[1]);
+      }
+      return found;
+    },
+  };
+}
+
 describe('[BACKEND] API REST Admin', () => {
   let ctx;
   let token;
@@ -319,8 +341,11 @@ describe('[BACKEND] Ciclo de vida da loja, senha, LGPD e webhook', () => {
     return `ts=${ts},v1=${createHmac('sha256', MP_SECRET).update(manifest).digest('hex')}`;
   }
 
+  const storeMail = captureMail();
+
   before(async () => {
     ctx = await startServer({
+      mail: storeMail.mail,
       payments: { mode: 'mercadopago', mercadoPago: fakeMercadoPago, webhookSecret: MP_SECRET },
       orderExpiryMinutes: 30,
       loginRateLimit: { windowMs: 60000, maxRequests: 100 },
@@ -407,7 +432,10 @@ describe('[BACKEND] Ciclo de vida da loja, senha, LGPD e webhook', () => {
     assert.equal(res.json.message, unknown.json.message);
 
     const mail = ctx.store.listNotifications({}).find((n) => n.event_type === 'RECUPERACAO_SENHA' && n.recipient === 'senha@cliente.com.br');
-    const token = /reset=([a-f0-9]{64})/.exec(mail.body)[1];
+    assert.ok(mail, 'e-mail de recuperacao deve ser registrado na fila');
+    assert.equal(/[a-f0-9]{64}/.test(mail.body), false, 'token de reset nao pode ficar gravado na fila');
+    const [token] = storeMail.links('senha@cliente.com.br', /reset=([a-f0-9]{64})/);
+    assert.ok(token);
 
     const weak = await ctx.call('POST', '/api/store/auth/reset-password', { body: { token, password: 'curta' } });
     assert.equal(weak.status, 400);
@@ -660,7 +688,23 @@ describe('[BACKEND] Estoque Dinamico e Integracao WhatsApp (Evolution Grupos + S
     });
     assert.equal(seller.status, 201);
 
-    // 1. Conversa solta no grupo e ignorada silenciosamente
+    // 1. Mensagem privada (fora do grupo) e outro grupo sao ignoradas silenciosamente sem enviar resposta
+    const repliesBefore = sentReplies.length;
+    const privateMsg = await ctx.call('POST', '/api/webhooks/whatsapp', {
+      headers: WA_HEADERS,
+      body: {
+        event: 'messages.upsert',
+        data: {
+          key: { id: 'msg-dm-1', remoteJid: '5549988887777@s.whatsapp.net', fromMe: false },
+          message: { conversation: 'Oi, tudo bem? Quero ver velas' },
+        },
+      },
+    });
+    assert.equal(privateMsg.status, 200);
+    assert.equal(privateMsg.json.processed[0].status, 'IGNORADA');
+    assert.equal(sentReplies.length, repliesBefore);
+
+    // 2. Conversa solta no grupo e ignorada silenciosamente
     const chatter = await ctx.call('POST', '/api/webhooks/whatsapp', { headers: WA_HEADERS,
       body: {
         event: 'messages.upsert',
@@ -796,6 +840,272 @@ describe('[BACKEND] Rate limit nao pode ser contornado forjando X-Forwarded-For'
   });
 });
 
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function createStaff(ctx, adminToken, { name, email, password = 'Equipe2026x', role }) {
+  const body = { name, email, password };
+  if (role !== undefined) body.role = role;
+  const res = await ctx.call('POST', '/api/admin-users', { token: adminToken, body });
+  assert.equal(res.status, 201, res.text);
+  const login = await ctx.call('POST', '/api/auth/login', { body: { email, password } });
+  assert.equal(login.status, 200, login.text);
+  return { id: res.json.admin.id, token: login.json.token, password, created: res.json.admin };
+}
+
+describe('[BACKEND] Controle de acesso por perfil (RBAC)', () => {
+  let ctx;
+  let adminToken;
+  let operator;
+  let manager;
+
+  before(async () => {
+    ctx = await startServer({ loginRateLimit: { windowMs: 60000, maxRequests: 100 } });
+    const login = await ctx.call('POST', '/api/auth/login', { body: { email: ADMIN.email, password: ADMIN.password } });
+    adminToken = login.json.token;
+    operator = await createStaff(ctx, adminToken, { name: 'Operador Teste', email: 'operador@doceluz.com.br', role: 'OPERATOR' });
+    manager = await createStaff(ctx, adminToken, { name: 'Gerente Teste', email: 'gerente@doceluz.com.br', role: 'MANAGER' });
+  });
+  after(() => ctx.close());
+
+  it('[OK] OPERATOR recebe 403 em rotas gerenciais e 200 nas operacionais', async () => {
+    const t = operator.token;
+    const catalogId = ctx.store.listCatalogs({})[0].id;
+    const denied = [
+      ['GET', '/api/dashboard'],
+      ['GET', '/api/financial-entries'],
+      ['POST', '/api/products', { name: 'Vela X', sku: 'VX-1', sale_price: 10, cost_price: 5 }],
+      ['PUT', `/api/catalogs/${catalogId}`, { name: 'Renomeado' }],
+      ['GET', '/api/admin-users'],
+      ['GET', '/api/whatsapp/config'],
+    ];
+    for (const [method, url, body] of denied) {
+      const res = await ctx.call(method, url, { token: t, body });
+      assert.equal(res.status, 403, `${method} ${url} => ${res.status}`);
+      assert.equal(res.json.error, 'Seu perfil de acesso nao permite esta operacao.');
+    }
+    for (const url of ['/api/products', '/api/customers', '/api/stock/overview', '/api/admin/store-orders']) {
+      const res = await ctx.call('GET', url, { token: t });
+      assert.equal(res.status, 200, `GET ${url} => ${res.status}`);
+    }
+  });
+
+  it('[OK] /api/auth/me do OPERATOR nao expoe views painel e usuarios', async () => {
+    const me = await ctx.call('GET', '/api/auth/me', { token: operator.token });
+    assert.equal(me.status, 200);
+    assert.equal(me.json.admin.role, 'OPERATOR');
+    assert.ok(Array.isArray(me.json.admin.views));
+    assert.equal(me.json.admin.views.includes('painel'), false);
+    assert.equal(me.json.admin.views.includes('usuarios'), false);
+    assert.ok(me.json.admin.views.includes('produtos'));
+    assert.ok(Array.isArray(me.json.admin.permissions));
+  });
+
+  it('[OK] MANAGER acessa dashboard e financeiro, mas nao gere a equipe', async () => {
+    const t = manager.token;
+    assert.equal((await ctx.call('GET', '/api/dashboard', { token: t })).status, 200);
+    assert.equal((await ctx.call('GET', '/api/financial-entries', { token: t })).status, 200);
+    assert.equal((await ctx.call('GET', '/api/admin-users', { token: t })).status, 403);
+    assert.equal((await ctx.call('GET', '/api/admin/permissions', { token: t })).status, 200);
+  });
+
+  it('[OK] ADMIN le a matriz de permissoes com os 3 perfis', async () => {
+    const res = await ctx.call('GET', '/api/admin/permissions', { token: adminToken });
+    assert.equal(res.status, 200);
+    const roles = JSON.stringify(res.json);
+    for (const r of ['ADMIN', 'MANAGER', 'OPERATOR']) assert.ok(roles.includes(r));
+    assert.equal((await ctx.call('GET', '/api/admin/permissions')).status, 401);
+  });
+
+  it('[OK] admin desativado por outro ADMIN perde acesso imediatamente', async () => {
+    const victim = await createStaff(ctx, adminToken, { name: 'Vai Sair', email: 'sair@doceluz.com.br', role: 'MANAGER' });
+    assert.equal((await ctx.call('GET', '/api/dashboard', { token: victim.token })).status, 200);
+    const off = await ctx.call('PUT', `/api/admin-users/${victim.id}`, { token: adminToken, body: { is_active: false } });
+    assert.equal(off.status, 200, off.text);
+    assert.equal((await ctx.call('GET', '/api/dashboard', { token: victim.token })).status, 401);
+    const relogin = await ctx.call('POST', '/api/auth/login', { body: { email: 'sair@doceluz.com.br', password: victim.password } });
+    assert.notEqual(relogin.status, 200);
+  });
+
+  it('[OK] rebaixar ADMIN para OPERATOR muda o acesso sem novo login', async () => {
+    const other = await createStaff(ctx, adminToken, { name: 'Outro Admin', email: 'outroadmin@doceluz.com.br', role: 'ADMIN' });
+    assert.equal((await ctx.call('GET', '/api/admin-users', { token: other.token })).status, 200);
+    const down = await ctx.call('PUT', `/api/admin-users/${other.id}`, { token: adminToken, body: { role: 'OPERATOR' } });
+    assert.equal(down.status, 200, down.text);
+    assert.equal((await ctx.call('GET', '/api/admin-users', { token: other.token })).status, 403);
+    assert.equal((await ctx.call('GET', '/api/products', { token: other.token })).status, 200);
+  });
+
+  it('[OK] trocar senha via PUT invalida o token emitido antes', async () => {
+    const user = await createStaff(ctx, adminToken, { name: 'Troca Senha', email: 'troca@doceluz.com.br', role: 'MANAGER' });
+    assert.equal((await ctx.call('GET', '/api/auth/me', { token: user.token })).status, 200);
+    await sleep(1100);
+    const put = await ctx.call('PUT', `/api/admin-users/${user.id}`, { token: adminToken, body: { password: 'NovaEquipe2026x' } });
+    assert.equal(put.status, 200, put.text);
+    assert.equal((await ctx.call('GET', '/api/auth/me', { token: user.token })).status, 401);
+    const login = await ctx.call('POST', '/api/auth/login', { body: { email: 'troca@doceluz.com.br', password: 'NovaEquipe2026x' } });
+    assert.equal(login.status, 200);
+    assert.equal((await ctx.call('GET', '/api/auth/me', { token: login.json.token })).status, 200);
+  });
+
+  it('[OK] regras de perfil: ultimo ADMIN, alias OPERADOR, role invalido e padrao OPERATOR', async () => {
+    const adminId = ctx.store.listAdminUsers({}).find((a) => a.email === ADMIN.email).id;
+    const demote = await ctx.call('PUT', `/api/admin-users/${adminId}`, { token: adminToken, body: { role: 'OPERATOR' } });
+    assert.equal(demote.status, 409);
+
+    const alias = await ctx.call('POST', '/api/admin-users', {
+      token: adminToken,
+      body: { name: 'Alias Operador', email: 'alias@doceluz.com.br', password: 'Equipe2026x', role: 'OPERADOR' },
+    });
+    assert.equal(alias.status, 201, alias.text);
+    assert.equal(alias.json.admin.role, 'OPERATOR');
+
+    const invalid = await ctx.call('POST', '/api/admin-users', {
+      token: adminToken,
+      body: { name: 'Role Ruim', email: 'ruim@doceluz.com.br', password: 'Equipe2026x', role: 'SUPERUSER' },
+    });
+    assert.equal(invalid.status, 400);
+
+    const noRole = await ctx.call('POST', '/api/admin-users', {
+      token: adminToken,
+      body: { name: 'Sem Role', email: 'semrole@doceluz.com.br', password: 'Equipe2026x' },
+    });
+    assert.equal(noRole.status, 201, noRole.text);
+    assert.equal(noRole.json.admin.role, 'OPERATOR');
+  });
+});
+
+describe('[BACKEND] Recuperacao de senha da equipe (/api/auth/forgot-password e reset-password)', () => {
+  let ctx;
+  let adminToken;
+  const MAIL = 'recupera@doceluz.com.br';
+  const OLD = 'Equipe2026x';
+
+  const staffMail = captureMail();
+
+  function resetTokens(email) {
+    return staffMail.links(email, /redefinir-senha\?token=([a-f0-9]{64})/);
+  }
+
+  before(async () => {
+    ctx = await startServer({ mail: staffMail.mail, loginRateLimit: { windowMs: 60000, maxRequests: 100 } });
+    const login = await ctx.call('POST', '/api/auth/login', { body: { email: ADMIN.email, password: ADMIN.password } });
+    adminToken = login.json.token;
+    await createStaff(ctx, adminToken, { name: 'Recupera Senha', email: MAIL, password: OLD, role: 'MANAGER' });
+  });
+  after(() => ctx.close());
+
+  it('[OK] resposta neutra, e-mail enfileirado so para conta existente', async () => {
+    const unknown = await ctx.call('POST', '/api/auth/forgot-password', { body: { email: 'ninguem@doceluz.com.br' } });
+    const known = await ctx.call('POST', '/api/auth/forgot-password', { body: { email: MAIL } });
+    assert.equal(unknown.status, 200);
+    assert.equal(known.status, 200);
+    assert.deepEqual(unknown.json, known.json);
+    assert.equal(resetTokens(MAIL).length, 1);
+    assert.equal(resetTokens('ninguem@doceluz.com.br').length, 0);
+    const queued = ctx.store.listNotifications({}).filter((n) => n.event_type === 'RECUPERACAO_SENHA_ADMIN');
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].recipient, MAIL);
+    assert.equal(/[a-f0-9]{64}/.test(queued[0].body), false, 'token de reset nao pode ficar gravado na fila');
+    assert.ok(queued[0].body.includes('omitido do registro por seguranca'));
+  });
+
+  it('[OK] MANAGER nao consegue obter link de reset de outra conta pela fila de e-mails', async () => {
+    const mgr = (await ctx.call('POST', '/api/auth/login', { body: { email: MAIL, password: OLD } })).json.token;
+    await ctx.call('POST', '/api/auth/forgot-password', { body: { email: ADMIN.email } });
+    const list = await ctx.call('GET', '/api/notifications', { token: mgr });
+    assert.equal(list.status, 200);
+    assert.equal(/redefinir-senha\?token=[a-f0-9]{64}/.test(list.text), false);
+  });
+
+  it('[OK] segundo pedido invalida o primeiro token', async () => {
+    const [first] = resetTokens(MAIL);
+    await ctx.call('POST', '/api/auth/forgot-password', { body: { email: MAIL } });
+    const all = resetTokens(MAIL);
+    assert.equal(all.length, 2);
+    const second = all.find((t) => t !== first);
+    const old = await ctx.call('POST', '/api/auth/reset-password', { body: { token: first, password: 'Primeira2026x' } });
+    assert.equal(old.status, 400);
+    const bad = await ctx.call('POST', '/api/auth/reset-password', { body: { token: 'zz-nao-hex', password: 'Primeira2026x' } });
+    assert.equal(bad.status, 400);
+    const sessionBefore = (await ctx.call('POST', '/api/auth/login', { body: { email: MAIL, password: OLD } })).json.token;
+    await sleep(1100);
+    const ok = await ctx.call('POST', '/api/auth/reset-password', { body: { token: second, password: 'Redefinida2026x' } });
+    assert.equal(ok.status, 200, ok.text);
+    assert.equal(ok.json.token, undefined);
+    assert.equal((await ctx.call('GET', '/api/auth/me', { token: sessionBefore })).status, 401);
+    assert.equal((await ctx.call('POST', '/api/auth/login', { body: { email: MAIL, password: OLD } })).status, 401);
+    assert.equal((await ctx.call('POST', '/api/auth/login', { body: { email: MAIL, password: 'Redefinida2026x' } })).status, 200);
+    const reuse = await ctx.call('POST', '/api/auth/reset-password', { body: { token: second, password: 'Outra2026xyz' } });
+    assert.equal(reuse.status, 400);
+  });
+
+  it('[OK] senha fraca no reset e rejeitada', async () => {
+    const before = resetTokens(MAIL);
+    await ctx.call('POST', '/api/auth/forgot-password', { body: { email: MAIL } });
+    const token = resetTokens(MAIL).find((t) => !before.includes(t));
+    assert.ok(token);
+    const weak = await ctx.call('POST', '/api/auth/reset-password', { body: { token, password: 'curta' } });
+    assert.equal(weak.status, 400);
+  });
+
+  it('[OK] limite por e-mail (3/h) descarta pedidos excedentes sem alterar a resposta', async () => {
+    const mail = captureMail();
+    const isolated = await startServer({ mail: mail.mail });
+    try {
+      const responses = [];
+      for (let i = 0; i < 4; i += 1) {
+        responses.push(await isolated.call('POST', '/api/auth/forgot-password', { body: { email: ADMIN.email } }));
+      }
+      assert.ok(responses.every((r) => r.status === 200));
+      assert.equal(new Set(responses.map((r) => r.text)).size, 1);
+      assert.equal(mail.links(ADMIN.email, /redefinir-senha\?token=([a-f0-9]{64})/).length, 3);
+    } finally {
+      isolated.close();
+    }
+  });
+});
+
+describe('[BACKEND] Gestao de Administradores (/api/admin-users)', () => {
+  let ctx;
+  let adminToken;
+  let selfId;
+
+  before(async () => {
+    ctx = await startServer();
+    const login = await ctx.call('POST', '/api/auth/login', {
+      body: { email: ADMIN.email, password: ADMIN.password },
+    });
+    adminToken = login.json.token;
+    selfId = login.json.admin.id;
+  });
+
+  after(() => ctx.close());
+
+  it('[OK] cria novo admin, permite login com o novo e-mail, protege contra auto-exclusao e nao vaza password_hash', async () => {
+    const created = await ctx.call('POST', '/api/admin-users', {
+      token: adminToken,
+      body: { name: 'Socia Doce Luz', email: 'socia@doceluzvelas.com.br', password: 'Socia2026x', role: 'ADMIN' },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.json.admin.email, 'socia@doceluzvelas.com.br');
+    assert.equal(JSON.stringify(created.json).includes('password_hash'), false);
+
+    const newLogin = await ctx.call('POST', '/api/auth/login', {
+      body: { email: 'socia@doceluzvelas.com.br', password: 'Socia2026x' },
+    });
+    assert.equal(newLogin.status, 200);
+    assert.ok(newLogin.json.token);
+
+    const selfDel = await ctx.call('DELETE', `/api/admin-users/${selfId}`, { token: adminToken });
+    assert.equal(selfDel.status, 409);
+
+    const removed = await ctx.call('DELETE', `/api/admin-users/${created.json.admin.id}`, { token: adminToken });
+    assert.equal(removed.status, 200);
+    assert.equal(removed.json.deleted, true);
+  });
+});
+
 describe('[BACKEND] Tela Hoje', () => {
   let ctx;
   let token;
@@ -898,5 +1208,33 @@ describe('[BACKEND] Tela Hoje', () => {
     assert.ok(res.json.pedidosLoja.itens.some((o) => o.fulfillment_status === 'RECEBIDO'));
     assert.ok(res.json.pagamentosPendentes.quantidade >= 1);
     assert.ok(res.json.pagamentosPendentes.total > 0);
+  });
+});
+
+describe('[BACKEND] Tela Hoje por perfil', () => {
+  it('[OK] OPERATOR acessa /api/today sem blocos financeiros; ADMIN recebe tudo; hoje e a view padrao', async () => {
+    const ctx = await startServer();
+    try {
+      const admin = (await ctx.call('POST', '/api/auth/login', { body: { email: ADMIN.email, password: ADMIN.password } })).json;
+      const op = await createStaff(ctx, admin.token, { name: 'Operador Hoje', email: 'op.hoje@doceluz.com.br', role: 'OPERATOR' });
+
+      const full = await ctx.call('GET', '/api/today', { token: admin.token });
+      assert.equal(full.status, 200);
+      assert.ok(full.json.contasVencendo);
+      assert.ok(full.json.aReceber);
+
+      const limited = await ctx.call('GET', '/api/today', { token: op.token });
+      assert.equal(limited.status, 200);
+      assert.equal(limited.json.financeiroOculto, true);
+      assert.equal(limited.json.contasVencendo, undefined);
+      assert.equal(limited.json.aReceber, undefined);
+      assert.ok(limited.json.pedidosLoja);
+
+      const me = (await ctx.call('GET', '/api/auth/me', { token: op.token })).json.admin;
+      assert.equal(me.views[0], 'hoje');
+      assert.equal(admin.admin.views[0], 'hoje');
+    } finally {
+      ctx.close();
+    }
   });
 });

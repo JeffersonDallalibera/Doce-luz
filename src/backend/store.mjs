@@ -33,6 +33,9 @@ function cloneRecord(obj) {
   return structuredClone(obj);
 }
 
+/** Contas da equipe que nao podem ser desativadas, rebaixadas ou excluidas. */
+const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com']);
+
 function formatOffsetDate(monthsOffset = 0, day = 10) {
   const now = new Date();
   const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + monthsOffset, 1));
@@ -201,6 +204,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     notification_outbox: [],
     order_status_history: [],
     password_reset_tokens: new Map(),
+    admin_password_reset_tokens: new Map(),
     lgpd_consents: [],
     payment_webhook_events: new Map(),
     stock_movements: [],
@@ -250,6 +254,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
       role: adminRecord.role,
       is_active: adminRecord.is_active,
       last_login_at: adminRecord.last_login_at,
+      password_changed_at: adminRecord.password_changed_at || null,
       created_at: adminRecord.created_at,
       updated_at: adminRecord.updated_at,
     };
@@ -3435,10 +3440,218 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     return list.slice(0, Math.max(1, Math.min(Number(limit) || 80, 300)));
   }
 
+  function listAdminUsers() {
+    return [...tables.admin_users.values()]
+      .map(sanitizeAdminPublic)
+      .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+  }
+
+  function findAdminByEmailNormalized(email, excludeId = null) {
+    const target = String(email || '').trim().toLowerCase();
+    for (const a of tables.admin_users.values()) {
+      if (excludeId && a.id === excludeId) continue;
+      if (a.email.toLowerCase() === target) return a;
+    }
+    return null;
+  }
+
+  /** Conta administradores ativos com perfil ADMIN (garante que a equipe nunca fique sem gestor). */
+  function countActiveAdmins(excludeId = null) {
+    let count = 0;
+    for (const a of tables.admin_users.values()) {
+      if (excludeId && a.id === excludeId) continue;
+      if (a.is_active !== false && (a.role || 'ADMIN') === 'ADMIN') count += 1;
+    }
+    return count;
+  }
+
+  function isPermanentAdmin(record) {
+    return PERMANENT_ADMIN_EMAILS.has(String(record?.email || '').toLowerCase());
+  }
+
+  function createAdminUser(data, actor = {}) {
+    if (findAdminByEmailNormalized(data.email)) {
+      throw new StoreError('Ja existe um administrador cadastrado com este e-mail.', 409, 'DUPLICATE_ADMIN_EMAIL');
+    }
+    const now = new Date().toISOString();
+    const record = {
+      id: randomUUID(),
+      name: data.name,
+      email: data.email.toLowerCase(),
+      password_hash: hashPassword(data.password),
+      role: data.role || 'OPERATOR',
+      is_active: data.is_active !== false,
+      last_login_at: null,
+      password_changed_at: now,
+      created_at: now,
+      updated_at: now,
+    };
+    tables.admin_users.set(record.id, record);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'ADMIN_USER_CREATED',
+      entityType: 'admin_users',
+      entityId: record.id,
+      metadata: { email: record.email, role: record.role },
+      ipAddress: actor.ipAddress || null,
+    });
+    return sanitizeAdminPublic(record);
+  }
+
+  function updateAdminUser(id, data, actor = {}) {
+    const key = String(id);
+    const existing = tables.admin_users.get(key);
+    if (!existing) {
+      throw new StoreError('Administrador nao encontrado.', 404, 'ADMIN_NOT_FOUND');
+    }
+    if (data.email !== undefined && findAdminByEmailNormalized(data.email, key)) {
+      throw new StoreError('Outro administrador ja utiliza este e-mail.', 409, 'DUPLICATE_ADMIN_EMAIL');
+    }
+    if (isPermanentAdmin(existing)) {
+      if (data.is_active === false) {
+        throw new StoreError('Este administrador e permanente e nao pode ser desativado.', 409, 'PERMANENT_ADMIN_PROTECTED');
+      }
+      if (data.role !== undefined && data.role !== 'ADMIN') {
+        throw new StoreError('Este administrador e permanente e deve manter o perfil ADMIN.', 409, 'PERMANENT_ADMIN_PROTECTED');
+      }
+      if (data.email !== undefined && data.email.toLowerCase() !== existing.email.toLowerCase()) {
+        throw new StoreError('O e-mail do administrador permanente nao pode ser alterado.', 409, 'PERMANENT_ADMIN_PROTECTED');
+      }
+    }
+    if (data.is_active === false) {
+      if (actor.adminId && actor.adminId === key) {
+        throw new StoreError('Voce nao pode desativar a propria conta administrativa.', 409, 'CANNOT_DEACTIVATE_SELF');
+      }
+      if (countActiveAdmins(key) === 0) {
+        throw new StoreError('O sistema precisa manter pelo menos um administrador ativo.', 409, 'LAST_ACTIVE_ADMIN');
+      }
+    }
+    const demotesAdmin = data.role !== undefined && data.role !== 'ADMIN' && (existing.role || 'ADMIN') === 'ADMIN';
+    if (demotesAdmin) {
+      if (actor.adminId && actor.adminId === key) {
+        throw new StoreError('Voce nao pode remover o proprio perfil ADMIN.', 409, 'CANNOT_DEMOTE_SELF');
+      }
+      if (countActiveAdmins(key) === 0) {
+        throw new StoreError('O sistema precisa manter pelo menos um administrador ativo.', 409, 'LAST_ACTIVE_ADMIN');
+      }
+    }
+    const nowIso = new Date().toISOString();
+    const updated = {
+      ...existing,
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(data.email !== undefined ? { email: data.email.toLowerCase() } : {}),
+      ...(data.role !== undefined ? { role: data.role } : {}),
+      ...(data.is_active !== undefined ? { is_active: Boolean(data.is_active) } : {}),
+      ...(data.password ? { password_hash: hashPassword(data.password), password_changed_at: nowIso } : {}),
+      updated_at: nowIso,
+    };
+    tables.admin_users.set(key, updated);
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'ADMIN_USER_UPDATED',
+      entityType: 'admin_users',
+      entityId: key,
+      metadata: {
+        email: updated.email,
+        role: updated.role,
+        is_active: updated.is_active,
+        password_changed: Boolean(data.password),
+      },
+      ipAddress: actor.ipAddress || null,
+    });
+    return sanitizeAdminPublic(updated);
+  }
+
+  function deleteAdminUser(id, actor = {}) {
+    const key = String(id);
+    const existing = tables.admin_users.get(key);
+    if (!existing) {
+      throw new StoreError('Administrador nao encontrado.', 404, 'ADMIN_NOT_FOUND');
+    }
+    if (isPermanentAdmin(existing)) {
+      throw new StoreError('Este administrador e permanente e nao pode ser excluido.', 409, 'PERMANENT_ADMIN_PROTECTED');
+    }
+    if (actor.adminId && actor.adminId === key) {
+      throw new StoreError('Voce nao pode excluir a propria conta administrativa.', 409, 'CANNOT_DELETE_SELF');
+    }
+    if (countActiveAdmins(key) === 0) {
+      throw new StoreError('O sistema precisa manter pelo menos um administrador ativo.', 409, 'LAST_ACTIVE_ADMIN');
+    }
+    tables.admin_users.delete(key);
+    for (const [hash, t] of tables.admin_password_reset_tokens) {
+      if (t.admin_user_id === key) tables.admin_password_reset_tokens.delete(hash);
+    }
+    recordAudit({
+      adminUserId: actor.adminId || null,
+      action: 'ADMIN_USER_DELETED',
+      entityType: 'admin_users',
+      entityId: key,
+      metadata: { email: existing.email },
+      ipAddress: actor.ipAddress || null,
+    });
+    return { deleted: true, id: key };
+  }
+
   /* --- Snapshot para persistencia PostgreSQL (src/backend/db/pg-persistence.mjs) --- */
+
+  /* --- Recuperacao de senha da equipe (admin_password_reset_tokens, migration 010) --- */
+
+  function createAdminPasswordResetToken(email, { ttlMinutes = 30, ipAddress = null } = {}) {
+    const admin = findAdminByEmailNormalized(email);
+    if (!admin || admin.is_active === false) return null;
+    const now = new Date();
+    for (const t of tables.admin_password_reset_tokens.values()) {
+      if (t.admin_user_id === admin.id && !t.used_at) t.used_at = now.toISOString();
+    }
+    const raw = randomBytes(32).toString('hex');
+    const record = {
+      id: randomUUID(),
+      admin_user_id: admin.id,
+      token_hash: hashToken(raw),
+      expires_at: new Date(now.getTime() + ttlMinutes * 60 * 1000).toISOString(),
+      used_at: null,
+      created_at: now.toISOString(),
+    };
+    tables.admin_password_reset_tokens.set(record.token_hash, record);
+    recordAudit({
+      adminUserId: admin.id,
+      action: 'ADMIN_PASSWORD_RESET_REQUESTED',
+      entityType: 'admin_users',
+      entityId: admin.id,
+      metadata: {},
+      ipAddress,
+    });
+    return { token: raw, expires_at: record.expires_at, admin: sanitizeAdminPublic(admin) };
+  }
+
+  function resetAdminPasswordWithToken(rawToken, newPassword, { ipAddress = null } = {}) {
+    const record = tables.admin_password_reset_tokens.get(hashToken(rawToken));
+    const nowIso = new Date().toISOString();
+    if (!record || record.used_at || record.expires_at < nowIso) {
+      throw new StoreError('Link de redefinicao invalido ou expirado.', 400, 'RESET_TOKEN_INVALID');
+    }
+    const admin = tables.admin_users.get(record.admin_user_id);
+    if (!admin || admin.is_active === false) {
+      throw new StoreError('Link de redefinicao invalido ou expirado.', 400, 'RESET_TOKEN_INVALID');
+    }
+    admin.password_hash = hashPassword(newPassword);
+    admin.password_changed_at = nowIso;
+    admin.updated_at = nowIso;
+    record.used_at = nowIso;
+    recordAudit({
+      adminUserId: admin.id,
+      action: 'ADMIN_PASSWORD_RESET_COMPLETED',
+      entityType: 'admin_users',
+      entityId: admin.id,
+      metadata: {},
+      ipAddress,
+    });
+    return sanitizeAdminPublic(admin);
+  }
 
   const SNAPSHOT_KEYS = {
     password_reset_tokens: (r) => r.token_hash,
+    admin_password_reset_tokens: (r) => r.token_hash,
     payment_webhook_events: (r) => `${r.provider}:${r.external_event_id}`,
     store_orders: (r) => r.order_id,
   };
@@ -3479,6 +3692,10 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     sqlQueries: SQL_QUERIES,
     authenticateAdmin,
     getAdminById,
+    listAdminUsers,
+    createAdminUser,
+    updateAdminUser,
+    deleteAdminUser,
     listCustomers,
     getCustomerById,
     createCustomer,
@@ -3521,6 +3738,8 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     expireUnpaidOrders,
     createPasswordResetToken,
     resetPasswordWithToken,
+    createAdminPasswordResetToken,
+    resetAdminPasswordWithToken,
     recordConsent,
     exportCustomerData,
     deleteCustomerAccount,

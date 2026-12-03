@@ -94,7 +94,7 @@ export function buildTodayHtml(data) {
       linkLabel: 'Ver pedidos online',
       body: listBlock((pagtos.itens || []).slice(0, 5).map(orderRow)),
     }),
-    card({
+    ...(d.financeiroOculto ? [] : [card({
       title: 'Contas a pagar (7 dias)',
       count: contas.quantidade,
       total: contas.total,
@@ -110,7 +110,7 @@ export function buildTodayHtml(data) {
       href: '#financeiro',
       linkLabel: 'Abrir financeiro',
       body: listBlock((receber.itens || []).slice(0, 5).map(entryRow)),
-    }),
+    })]),
     card({
       title: 'Estoque baixo',
       count: estoque.quantidade,

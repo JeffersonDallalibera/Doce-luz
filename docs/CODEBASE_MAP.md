@@ -3,29 +3,30 @@
 Gerado automaticamente por `npm run ai:map` (`scripts/codebase-map.mjs`). Leia este arquivo antes de explorar multiplas pastas.
 
 ## 1. Codigo Fonte (`src/`)
-- `src/backend/app.mjs` (1027L, ~9887t) | exports: `createApp`
+- `src/backend/app.mjs` (1132L, ~11064t) | exports: `createApp`
 - `src/backend/catalog-export.mjs` (190L, ~2350t) | exports: `buildCatalogCsv, buildCatalogHtml, BRAND`
-- `src/backend/db/pg-persistence.mjs` (235L, ~1984t) | exports: `createPgPersistence`
-- `src/backend/mailer.mjs` (264L, ~2388t) | exports: `buildNewOrderEmailForBusiness, buildOrderConfirmationEmailForCustomer, buildPaymentApprovedEmailForBusiness, createResendTransport, createMailer`
+- `src/backend/db/pg-persistence.mjs` (236L, ~1993t) | exports: `createPgPersistence`
+- `src/backend/mailer.mjs` (296L, ~2780t) | exports: `buildNewOrderEmailForBusiness, buildOrderConfirmationEmailForCustomer, buildPaymentApprovedEmailForBusiness, createResendTransport, createMailer`
 - `src/backend/payments/mercadopago.mjs` (150L, ~1239t) | exports: `mapMercadoPagoStatus, mapMercadoPagoMethod, verifyMercadoPagoSignature, createMercadoPagoClient`
 - `src/backend/security/crypto.mjs` (218L, ~1774t) | exports: `hashPassword, verifyPassword, signToken, verifyToken`
-- `src/backend/security/middleware.mjs` (554L, ~4409t) | exports: `applySecurityHeaders, createRateLimiter, extractBearerOrCookieToken, requireAdminAuth, readJsonBody, parseTrustProxyHops, getClientIp, buildAuthCookie, ...`
-- `src/backend/security/validation.mjs` (1518L, ~12410t) | exports: `sanitizeText, sanitizeMultilineText, validateLoginInput, validateCustomerInput, validateProductInput, validateCatalogInput, validateFinancialEntryInput, validateOrderInput, ...`
+- `src/backend/security/middleware.mjs` (555L, ~4432t) | exports: `applySecurityHeaders, createRateLimiter, extractBearerOrCookieToken, requireAdminAuth, readJsonBody, parseTrustProxyHops, getClientIp, buildAuthCookie, ...`
+- `src/backend/security/permissions.mjs` (149L, ~1753t) | exports: `normalizeAdminRole, roleHasPermission, resolveRoutePermission, canAccessRoute, listRolePermissions, listRoleViews, buildPermissionMatrix, ADMIN_ROLES, ...`
+- `src/backend/security/validation.mjs` (1589L, ~12965t) | exports: `sanitizeText, sanitizeMultilineText, validateLoginInput, validateCustomerInput, validateProductInput, validateCatalogInput, validateFinancialEntryInput, validateOrderInput, ...`
 - `src/backend/server.mjs` (148L, ~1479t)
-- `src/backend/store.mjs` (3546L, ~31171t) | exports: `roundMoney, roundQty, createMemoryStore, StoreError, SQL_QUERIES`
+- `src/backend/store.mjs` (3765L, ~33421t) | exports: `roundMoney, roundQty, createMemoryStore, StoreError, SQL_QUERIES`
 - `src/backend/whatsapp/parser.mjs` (216L, ~1991t) | exports: `normalizeForSearch, parseWhatsAppCommand, matchCatalogProduct`
 - `src/backend/whatsapp/provider.mjs` (183L, ~1701t) | exports: `verifyMetaWhatsAppSignature, verifyWhatsAppWebhookToken, extractInboundWhatsAppMessages, createWhatsAppProvider, MIN_WEBHOOK_TOKEN_LENGTH`
-- `src/backend/whatsapp/service.mjs` (297L, ~3081t) | exports: `createWhatsAppService`
-- `src/frontend/css/styles.css` (1661L, ~8353t)
-- `src/frontend/index.html` (246L, ~3339t)
-- `src/frontend/js/api.mjs` (735L, ~4888t) | exports: `getToken, setToken, getStoredAdmin, setStoredAdmin, clearSession, onUnauthorized, getCustomerToken, setCustomerToken, ...`
-- `src/frontend/js/app.mjs` (3379L, ~33707t) | exports: `parseHashRoute, parseRouteHash, initApp, SUPPORTED_VIEWS, STORE_VIEWS`
+- `src/backend/whatsapp/service.mjs` (289L, ~3005t) | exports: `createWhatsAppService`
+- `src/frontend/css/styles.css` (1667L, ~8388t)
+- `src/frontend/index.html` (252L, ~3432t)
+- `src/frontend/js/api.mjs` (787L, ~5211t) | exports: `getToken, setToken, getStoredAdmin, setStoredAdmin, clearSession, onUnauthorized, getCustomerToken, setCustomerToken, ...`
+- `src/frontend/js/app.mjs` (3574L, ~35515t) | exports: `parseHashRoute, getAllowedViews, getDefaultAdminView, parseResetTokenFromHash, parseRouteHash, initApp, SUPPORTED_VIEWS, STORE_VIEWS`
 - `src/frontend/js/charts.mjs` (215L, ~2323t) | exports: `renderMonthlyComparisonSvg, renderClassificationBreakdownSvg`
 - `src/frontend/js/formatters.mjs` (187L, ~1254t) | exports: `formatCurrency, formatPercent, formatDateBR, formatMonthShort, calcProfitMargin, slugifyCatalog, escapeHtml, formatClassificationLabel, ...`
-- `src/frontend/js/ops-views.mjs` (616L, ~6894t) | exports: `renderStockView, renderWhatsAppView`
+- `src/frontend/js/ops-views.mjs` (872L, ~9926t) | exports: `renderStockView, renderWhatsAppView, renderAdminUsersView`
 - `src/frontend/js/store-helpers.mjs` (152L, ~1230t) | exports: `computeCartSummary, cartToOrderItems, formatOrderStatusLabel, formatPaymentStatusLabel, formatDeliveryLabel, orderStatusBadgeClass, formatCardNumberInput, formatCardExpiryInput, ...`
 - `src/frontend/js/store-views.mjs` (1082L, ~11391t) | exports: `openCheckoutModal, renderAccountView, renderMyOrdersView, renderOrderDetailView, renderAdminStoreOrdersView`
-- `src/frontend/js/today-view.mjs` (157L, ~1369t) | exports: `buildTodayHtml, renderTodayView`
+- `src/frontend/js/today-view.mjs` (157L, ~1416t) | exports: `buildTodayHtml, renderTodayView`
 - `src/frontend/manifest.json` (27L, ~193t)
 
 ## 2. Migrations SQL (`database/migrations/`)
@@ -38,13 +39,14 @@ Gerado automaticamente por `npm run ai:map` (`scripts/codebase-map.mjs`). Leia e
 - `database/migrations/007_create_store_accounts_payments_notifications.sql` (tables: customer_accounts, store_orders, payments, notification_outbox)
 - `database/migrations/008_create_store_lifecycle_lgpd_webhooks.sql` (tables: order_status_history, password_reset_tokens, lgpd_consents, payment_webhook_events)
 - `database/migrations/009_create_dynamic_stock_and_whatsapp.sql` (tables: stock_movements, whatsapp_sellers, whatsapp_messages | views: vw_stock_dynamic_status)
+- `database/migrations/010_create_admin_access_and_password_reset.sql` (tables: admin_password_reset_tokens)
 
 ## 3. Suites de Teste (`tests/`) e Scripts (`scripts/`)
 - `tests/agents.test.mjs` (91L, ~1057t)
-- `tests/backend.test.mjs` (902L, ~9968t)
-- `tests/dba.test.mjs` (382L, ~3509t)
-- `tests/frontend.test.mjs` (378L, ~3525t)
-- `tests/security.test.mjs` (837L, ~8636t)
+- `tests/backend.test.mjs` (1241L, ~14224t)
+- `tests/dba.test.mjs` (395L, ~3748t)
+- `tests/frontend.test.mjs` (407L, ~3885t)
+- `tests/security.test.mjs` (880L, ~9271t)
 - `scripts/agent-audit.mjs` (214L, ~1807t)
 - `scripts/codebase-map.mjs` (117L, ~1131t)
 - `scripts/migrate.mjs` (87L, ~784t)

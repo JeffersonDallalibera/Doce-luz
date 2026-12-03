@@ -55,39 +55,31 @@ export function createWhatsAppService({
     const normalizedGroup = normalizeGroupJid(groupJid);
     const parsed = parseWhatsAppCommand(text);
 
-    // 2. Em grupos: valida se e o grupo autorizado e ignora conversas comuns que nao sao comandos
-    if (isGroup || normalizedGroup) {
-      if (configuredGroup && normalizedGroup !== configuredGroup) {
+    // 2. Quando um grupo autorizado esta configurado:
+    //    - Qualquer mensagem fora desse grupo (privada ou outro grupo) e ignorada silenciosamente (zero aviso).
+    //    - Dentro do grupo, conversas comuns que nao sao comandos tambem sao ignoradas silenciosamente.
+    if (configuredGroup) {
+      if (normalizedGroup !== configuredGroup) {
         return { ignored: true, status: 'IGNORADA', replyText: null };
       }
       if (parsed.intent === 'DESCONHECIDO') {
         return { ignored: true, status: 'IGNORADA', replyText: null };
       }
+    } else if (isGroup || normalizedGroup) {
+      if (parsed.intent === 'DESCONHECIDO') {
+        return { ignored: true, status: 'IGNORADA', replyText: null };
+      }
     }
 
-    // 3. Autenticacao do vendedor por telefone
+    // 3. Identificacao opcional do vendedor cadastrado (no modo grupo, o proprio grupo ja valida o acesso)
     let seller = store.findWhatsAppSellerByPhone(senderPhone);
     if (seller && seller.is_active === false) {
       seller = null;
     }
 
-    if (!seller && !(allowAnyGroupMember && configuredGroup && normalizedGroup === configuredGroup)) {
-      const replyText = '[ALERTA] Numero nao autorizado para operar o sistema Doce Luz. Solicite cadastro ao administrador.';
-      const logged = store.recordWhatsAppMessage({
-        external_message_id: externalMessageId,
-        seller_id: null,
-        sender_phone: senderPhone,
-        group_jid: normalizedGroup || null,
-        direction: 'INBOUND',
-        message_text: text,
-        parsed_intent: 'NAO_AUTORIZADO',
-        reply_text: replyText,
-        status: 'NAO_AUTORIZADA',
-      });
-      if (sendReply && provider && !(isGroup || normalizedGroup)) {
-        await provider.sendText({ to: replyTarget || senderPhone, text: replyText }).catch(() => {});
-      }
-      return { status: 'NAO_AUTORIZADA', intent: 'NAO_AUTORIZADO', replyText, log: logged };
+    const authorizedByGroup = Boolean(configuredGroup && normalizedGroup === configuredGroup);
+    if (!seller && !authorizedByGroup) {
+      return { ignored: true, status: 'IGNORADA', replyText: null };
     }
 
     const actorLabel = seller ? `WhatsApp: ${seller.name}` : `WhatsApp Grupo (${senderPhone})`;

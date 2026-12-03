@@ -36,6 +36,28 @@ function cloneRecord(obj) {
 /** Contas da equipe que nao podem ser desativadas, rebaixadas ou excluidas. */
 const PERMANENT_ADMIN_EMAILS = new Set(['jeffersonmigueldallalibera@gmail.com']);
 
+const BUSINESS_TIME_ZONE = 'America/Sao_Paulo';
+
+/** Data de hoje (YYYY-MM-DD) no fuso de operacao da loja. */
+export function businessTodayIso(now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: BUSINESS_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+/** Catalogo vencido: valid_until anterior a hoje (o proprio dia ainda vale). */
+export function isCatalogExpired(catalog, today = businessTodayIso()) {
+  return Boolean(catalog?.valid_until) && String(catalog.valid_until).slice(0, 10) < today;
+}
+
+/** Catalogo visivel na vitrine: ativo e dentro da validade. */
+export function isCatalogLive(catalog, today = businessTodayIso()) {
+  return catalog?.is_published === true && !isCatalogExpired(catalog, today);
+}
+
 function formatOffsetDate(monthsOffset = 0, day = 10) {
   const now = new Date();
   const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + monthsOffset, 1));
@@ -130,6 +152,7 @@ export const SQL_QUERIES = Object.freeze({
     LEFT JOIN catalog_items ci ON ci.catalog_id = c.id
     LEFT JOIN products p ON p.id = ci.product_id
     WHERE c.is_published = TRUE
+      AND (c.valid_until IS NULL OR c.valid_until >= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date)
     GROUP BY c.id
     ORDER BY c.created_at DESC;
   `,
@@ -141,6 +164,7 @@ export const SQL_QUERIES = Object.freeze({
     JOIN catalog_items ci ON ci.catalog_id = c.id
     JOIN products p ON p.id = ci.product_id
     WHERE c.slug = $1 AND c.is_published = TRUE AND p.is_active = TRUE
+      AND (c.valid_until IS NULL OR c.valid_until >= (NOW() AT TIME ZONE 'America/Sao_Paulo')::date)
     ORDER BY ci.sort_order ASC, p.name ASC;
   `,
   listFinancialEntries: `
@@ -360,6 +384,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     items.sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
     return {
       ...cloneRecord(catalog),
+      is_expired: isCatalogExpired(catalog),
       item_count: items.length,
       items_count: items.length,
       items,
@@ -418,6 +443,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
           sale_price: product.sale_price,
           custom_price: ci.custom_price,
           final_price: finalPrice,
+          in_stock: Number(product.stock_qty || 0) > 0,
           featured: ci.featured,
           sort_order: ci.sort_order,
         });
@@ -1041,8 +1067,9 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
 
   function getPublicCatalogs() {
     const list = [];
+    const today = businessTodayIso();
     for (const catalog of tables.catalogs.values()) {
-      if (catalog.is_published === true) {
+      if (isCatalogLive(catalog, today)) {
         list.push(buildPublicCatalogSummary(catalog));
       }
     }
@@ -1053,7 +1080,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
   function getPublicCatalogBySlug(slug) {
     const normalized = String(slug || '').trim().toLowerCase();
     for (const catalog of tables.catalogs.values()) {
-      if (catalog.slug.toLowerCase() === normalized && catalog.is_published === true) {
+      if (catalog.slug.toLowerCase() === normalized && isCatalogLive(catalog)) {
         return buildPublicCatalogDetail(catalog);
       }
     }
@@ -1698,7 +1725,7 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     if (!catalog) {
       throw new StoreError('Catalogo nao encontrado ou indisponivel.', 404, 'CATALOG_NOT_FOUND');
     }
-    if (catalog.valid_until && catalog.valid_until < new Date().toISOString().slice(0, 10)) {
+    if (isCatalogExpired(catalog)) {
       throw new StoreError('Este catalogo expirou e nao aceita novos pedidos.', 409, 'CATALOG_EXPIRED');
     }
 

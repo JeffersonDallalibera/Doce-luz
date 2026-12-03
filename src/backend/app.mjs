@@ -833,6 +833,69 @@ export function createApp({
     return { __status: 201, ...s.createOrder(data, actor) };
   });
 
+  route('POST', '/api/orders/:id/cancel', async ({ req, params }) => {
+    const { actor } = requireAdmin(req);
+    const body = await readJsonBody(req, 8 * 1024).catch(() => ({}));
+    const reason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 240) : null;
+    const order = s.cancelOrder(params.id, { reason, actor });
+    return { order };
+  });
+
+  route('GET', '/api/customers/:id/summary', ({ req, params }) => {
+    requireAdmin(req);
+    return s.getCustomerSummary(params.id);
+  });
+
+  route('GET', '/api/reports/dre', ({ req, query }) => {
+    requireAdmin(req);
+    return s.getDreReport({
+      from: query.get('from') || undefined,
+      to: query.get('to') || undefined,
+    });
+  });
+
+  route('GET', '/api/reports/financial.csv', ({ req, res, query }) => {
+    requireAdmin(req);
+    const entries = s.listFinancialEntries({
+      from: query.get('from') || undefined,
+      to: query.get('to') || undefined,
+      type: query.get('type') || undefined,
+      classification: query.get('classification') || undefined,
+      status: query.get('status') || undefined,
+    });
+    const safeCell = (val) => {
+      let text = String(val ?? '');
+      if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+      if (/[";\n\r]/.test(text)) text = `"${text.replace(/"/g, '""')}"`;
+      return text;
+    };
+    const header = ['Data', 'Tipo', 'Classificacao', 'Status', 'Descricao', 'Valor', 'Pagamento', 'Observacoes'];
+    const lines = [header.join(';')];
+    for (const e of entries) {
+      lines.push(
+        [
+          safeCell(e.competence_date),
+          safeCell(e.entry_type),
+          safeCell(e.classification),
+          safeCell(e.status),
+          safeCell(e.description),
+          Number(e.amount || 0).toFixed(2).replace('.', ','),
+          safeCell(e.payment_method || ''),
+          safeCell(e.notes || ''),
+        ].join(';')
+      );
+    }
+    const csv = `\uFEFF${lines.join('\r\n')}\r\n`;
+    res.writeHead(200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="financeiro-doce-luz.csv"',
+      'Content-Length': Buffer.byteLength(csv),
+      'Cache-Control': 'no-store',
+    });
+    res.end(csv);
+    return { __raw: true };
+  });
+
   route('GET', '/api/notifications', ({ req, query }) => {
     requireAdmin(req);
     return { notifications: s.listNotifications({ status: query.get('status') || undefined }) };
@@ -913,6 +976,26 @@ export function createApp({
       evolutionInstance: whatsapp.evolutionInstance ?? process.env.EVOLUTION_INSTANCE ?? 'doceluz',
       webhookPath: '/api/webhooks/whatsapp',
     };
+  });
+
+  route('GET', '/api/whatsapp/status', async ({ req }) => {
+    requireAdmin(req);
+    if (typeof whatsappProvider.getConnectionState === 'function') {
+      return { status: await whatsappProvider.getConnectionState() };
+    }
+    return { status: { mode: whatsappMode, connected: whatsappMode === 'simulated', state: whatsappMode } };
+  });
+
+  route('GET', '/api/whatsapp/qrcode', async ({ req }) => {
+    requireAdmin(req);
+    if (typeof whatsappProvider.getQrCode !== 'function') {
+      throw new HttpError(400, 'Provedor WhatsApp atual nao suporta geracao de QR Code.');
+    }
+    const qr = await whatsappProvider.getQrCode();
+    if (!qr.ok) {
+      throw new HttpError(502, qr.error || 'Nao foi possivel obter o QR Code do WhatsApp.');
+    }
+    return { qr };
   });
 
   route('POST', '/api/whatsapp/simulate', async ({ req }) => {

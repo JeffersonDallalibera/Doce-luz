@@ -316,6 +316,43 @@ export async function createOrder(payload) {
   });
 }
 
+export async function cancelOrder(id, payload = {}) {
+  return request(`/api/orders/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    body: payload,
+    auth: true,
+  });
+}
+
+export async function getCustomerSummary(id) {
+  return request(`/api/customers/${encodeURIComponent(id)}/summary`, {
+    method: 'GET',
+    auth: true,
+  });
+}
+
+export async function getDreReport(params = {}) {
+  return request(`/api/reports/dre${buildQueryString(params)}`, {
+    method: 'GET',
+    auth: true,
+  });
+}
+
+export async function fetchFinancialCsv(params = {}) {
+  const token = getToken();
+  const headers = { Accept: 'text/csv' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`/api/reports/financial.csv${buildQueryString(params)}`, {
+    method: 'GET',
+    headers,
+    credentials: 'same-origin',
+  });
+  if (!res.ok) {
+    throw new Error(`Falha ao exportar CSV financeiro (HTTP ${res.status}).`);
+  }
+  return res.text();
+}
+
 /* --- Clientes --- */
 
 export async function getCustomers(filters = {}) {
@@ -689,6 +726,14 @@ export async function getWhatsAppConfig() {
   return request('/api/whatsapp/config', { method: 'GET', auth: true });
 }
 
+export async function getWhatsAppStatus() {
+  return request('/api/whatsapp/status', { method: 'GET', auth: true });
+}
+
+export async function getWhatsAppQrCode() {
+  return request('/api/whatsapp/qrcode', { method: 'GET', auth: true });
+}
+
 export async function getWhatsAppSellers() {
   return request('/api/whatsapp/sellers', { method: 'GET', auth: true });
 }
@@ -772,6 +817,10 @@ export const api = {
   deleteFinancialEntry,
   getOrders,
   createOrder,
+  cancelOrder,
+  getCustomerSummary,
+  getDreReport,
+  fetchFinancialCsv,
   getCustomers,
   createCustomer,
   updateCustomer,
@@ -819,6 +868,8 @@ export const api = {
   getStockMovements,
   createStockMovement,
   getWhatsAppConfig,
+  getWhatsAppStatus,
+  getWhatsAppQrCode,
   getWhatsAppSellers,
   createWhatsAppSeller,
   updateWhatsAppSeller,

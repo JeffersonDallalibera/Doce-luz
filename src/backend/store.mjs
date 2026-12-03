@@ -3736,6 +3736,145 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     return sanitizeAdminPublic(admin);
   }
 
+  function getDreReport({ from, to } = {}) {
+    const entries = listFinancialEntries({ from, to }).filter((e) => e.status !== 'CANCELADO');
+    const paidEntries = entries.filter((e) => e.status === 'PAGO');
+    const ordersInRange = listOrders({ from, to }).filter((o) => o.status !== 'CANCELADO');
+
+    let receitaBruta = 0;
+    let descontos = 0;
+    let cmv = 0;
+    let custosFixos = 0;
+    let despesasOperacionais = 0;
+    let outrasEntradas = 0;
+    let outrasSaidas = 0;
+    let pendenteReceber = 0;
+    let pendentePagar = 0;
+
+    for (const o of ordersInRange) {
+      descontos = roundMoney(descontos + Number(o.discount_amount || 0));
+    }
+
+    for (const e of entries) {
+      const amt = Number(e.amount || 0);
+      if (e.status === 'PENDENTE') {
+        if (e.entry_type === 'ENTRADA') pendenteReceber = roundMoney(pendenteReceber + amt);
+        else pendentePagar = roundMoney(pendentePagar + amt);
+        continue;
+      }
+      if (e.entry_type === 'ENTRADA') {
+        if (e.classification === 'FATURAMENTO') receitaBruta = roundMoney(receitaBruta + amt);
+        else outrasEntradas = roundMoney(outrasEntradas + amt);
+      } else {
+        if (e.classification === 'CUSTO_VARIAVEL') cmv = roundMoney(cmv + amt);
+        else if (e.classification === 'CUSTO_FIXO') custosFixos = roundMoney(custosFixos + amt);
+        else if (e.classification === 'DESPESA_OPERACIONAL') despesasOperacionais = roundMoney(despesasOperacionais + amt);
+        else outrasSaidas = roundMoney(outrasSaidas + amt);
+      }
+    }
+
+    const receitaLiquida = roundMoney(receitaBruta);
+    const lucroBruto = roundMoney(receitaLiquida - cmv);
+    const totalDespesasFixas = roundMoney(custosFixos + despesasOperacionais + outrasSaidas);
+    const resultadoLiquido = roundMoney(lucroBruto + outrasEntradas - totalDespesasFixas);
+    const margemBrutaPct = receitaLiquida > 0 ? roundMoney((lucroBruto / receitaLiquida) * 100) : 0;
+    const margemLiquidaPct = receitaLiquida > 0 ? roundMoney((resultadoLiquido / receitaLiquida) * 100) : 0;
+
+    // Ranking de produtos no periodo
+    const orderIdSet = new Set(ordersInRange.map((o) => o.id));
+    const statsByProduct = new Map();
+    for (const oi of tables.order_items.values()) {
+      if (!orderIdSet.has(oi.order_id)) continue;
+      const cur = statsByProduct.get(oi.product_id) || {
+        product_id: oi.product_id,
+        name: oi.product_name || 'Produto',
+        qty: 0,
+        revenue: 0,
+        cost: 0,
+      };
+      cur.qty = roundQty(cur.qty + Number(oi.quantity || 0));
+      cur.revenue = roundMoney(cur.revenue + Number(oi.line_total || 0));
+      cur.cost = roundMoney(cur.cost + Number(oi.unit_cost || 0) * Number(oi.quantity || 0));
+      statsByProduct.set(oi.product_id, cur);
+    }
+
+    const productRanking = [...statsByProduct.values()].map((p) => ({
+      ...p,
+      profit: roundMoney(p.revenue - p.cost),
+      margin_pct: p.revenue > 0 ? roundMoney(((p.revenue - p.cost) / p.revenue) * 100) : 0,
+    }));
+
+    const topByRevenue = [...productRanking].sort((a, b) => b.revenue - a.revenue).slice(0, 8);
+    const topByProfit = [...productRanking].sort((a, b) => b.profit - a.profit).slice(0, 8);
+    const staleProducts = [...tables.products.values()]
+      .filter((p) => p.is_active !== false && !statsByProduct.has(p.id))
+      .map((p) => ({
+        product_id: p.id,
+        sku: p.sku,
+        name: p.name,
+        category: p.category,
+        stock_qty: roundQty(p.stock_qty),
+        sale_price: roundMoney(p.sale_price),
+      }))
+      .slice(0, 12);
+
+    return {
+      period: { from: from || null, to: to || null },
+      dre: {
+        receitaBruta,
+        descontos,
+        receitaLiquida,
+        cmv,
+        lucroBruto,
+        margemBrutaPct,
+        custosFixos,
+        despesasOperacionais,
+        outrasEntradas,
+        outrasSaidas,
+        resultadoLiquido,
+        margemLiquidaPct,
+        pendenteReceber,
+        pendentePagar,
+        totalLancamentosPagos: paidEntries.length,
+        totalPedidos: ordersInRange.length,
+      },
+      ranking: {
+        topByRevenue,
+        topByProfit,
+        staleProducts,
+      },
+    };
+  }
+
+  function getCustomerSummary(customerId) {
+    const key = String(customerId || '');
+    const customer = tables.customers.get(key);
+    if (!customer) {
+      throw new StoreError('Cliente nao encontrado.', 404, 'CUSTOMER_NOT_FOUND');
+    }
+    const orders = listOrders({ customer_id: key });
+    const validOrders = orders.filter((o) => o.status !== 'CANCELADO');
+    let totalSpent = 0;
+    let pendingAmount = 0;
+    for (const o of validOrders) {
+      if (o.status === 'PAGO') totalSpent = roundMoney(totalSpent + Number(o.total_amount || 0));
+      else if (o.status === 'PENDENTE') pendingAmount = roundMoney(pendingAmount + Number(o.total_amount || 0));
+    }
+    const paidCount = validOrders.filter((o) => o.status === 'PAGO').length;
+    return {
+      customer: cloneRecord(customer),
+      stats: {
+        orderCount: validOrders.length,
+        paidCount,
+        totalSpent,
+        avgTicket: paidCount > 0 ? roundMoney(totalSpent / paidCount) : 0,
+        pendingAmount,
+        lastOrderAt: validOrders[0]?.occurred_at || validOrders[0]?.created_at || null,
+      },
+      orders,
+    };
+  }
+
   const SNAPSHOT_KEYS = {
     password_reset_tokens: (r) => r.token_hash,
     admin_password_reset_tokens: (r) => r.token_hash,
@@ -3809,6 +3948,8 @@ export function createMemoryStore({ seedDemo = true, adminSeed } = {}) {
     listOrders,
     createOrder,
     getDashboard,
+    getDreReport,
+    getCustomerSummary,
     getTodayOverview,
     registerCustomerAccount,
     authenticateCustomer,

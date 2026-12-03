@@ -178,5 +178,44 @@ export function createWhatsAppProvider({
     return { sent: true, mode: 'simulated', to, text };
   }
 
-  return { mode, sendText };
+  async function getConnectionState() {
+    if (mode !== 'evolution') {
+      return { mode, connected: mode === 'simulated', state: mode === 'simulated' ? 'simulated' : 'unknown', instance: evolutionInstance };
+    }
+    if (!evolutionUrl || !evolutionApiKey || !evolutionInstance) {
+      return { mode, connected: false, state: 'unconfigured', instance: evolutionInstance };
+    }
+    try {
+      const endpoint = `${evolutionUrl.replace(/\/+$/, '')}/instance/connectionState/${encodeURIComponent(evolutionInstance)}`;
+      const res = await fetchFn(endpoint, {
+        headers: { apikey: evolutionApiKey },
+        signal: AbortSignal.timeout(12000),
+      });
+      const data = await res.json().catch(() => null);
+      const state = data?.instance?.state || (res.ok ? 'unknown' : `http_${res.status}`);
+      return { mode, connected: state === 'open', state, instance: evolutionInstance };
+    } catch (err) {
+      return { mode, connected: false, state: 'unreachable', error: err?.message || 'timeout', instance: evolutionInstance };
+    }
+  }
+
+  async function getQrCode() {
+    if (mode !== 'evolution' || !evolutionUrl || !evolutionApiKey || !evolutionInstance) {
+      return { ok: false, error: 'Evolution API nao esta ativa ou configurada.' };
+    }
+    const endpoint = `${evolutionUrl.replace(/\/+$/, '')}/instance/connect/${encodeURIComponent(evolutionInstance)}`;
+    const res = await fetchFn(endpoint, {
+      headers: { apikey: evolutionApiKey },
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      return { ok: false, error: `Evolution API respondeu HTTP ${res.status}` };
+    }
+    const base64 = data?.base64 || data?.qrcode?.base64 || null;
+    const pairingCode = data?.pairingCode || null;
+    return { ok: true, base64, pairingCode, instance: evolutionInstance };
+  }
+
+  return { mode, sendText, getConnectionState, getQrCode };
 }

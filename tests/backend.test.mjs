@@ -1569,3 +1569,70 @@ describe('[BACKEND] Pagamento simulado bloqueado em producao e baixa manual', ()
     }
   });
 });
+
+describe('[BACKEND] Onda 1 & 2: WhatsApp Status, Estorno Presencial, DRE, CSV e Ficha 360 Cliente', () => {
+  it('[OK] status WhatsApp, DRE/ranking, exportacao CSV, estorno de venda e Ficha 360 do cliente', async () => {
+    const ctx = await startServer();
+    try {
+      const login = await ctx.call('POST', '/api/auth/login', { body: ADMIN });
+      const token = login.json.token;
+
+      // 1. WhatsApp status
+      const waStatus = await ctx.call('GET', '/api/whatsapp/status', { token });
+      assert.equal(waStatus.status, 200);
+      assert.equal(waStatus.json.status.mode, 'simulated');
+      assert.equal(waStatus.json.status.connected, true);
+
+      // 2. Cria cliente e registra venda presencial
+      const custRes = await ctx.call('POST', '/api/customers', {
+        token,
+        body: { name: 'Joana CRM', email: 'joana@crm.test', phone: '49999990001' },
+      });
+      assert.equal(custRes.status, 201);
+      const custId = custRes.json.customer.id;
+
+      const prod = (await ctx.call('GET', '/api/products', { token })).json.products[0];
+      const stockBefore = Number(prod.stock_qty);
+      const orderRes = await ctx.call('POST', '/api/orders', {
+        token,
+        body: {
+          customer_id: custId,
+          payment_method: 'PIX',
+          status: 'PAGO',
+          items: [{ product_id: prod.id, quantity: 2 }],
+        },
+      });
+      assert.equal(orderRes.status, 201);
+      const orderId = orderRes.json.order.id;
+
+      // 3. Ficha 360 do cliente reflete o pedido e total gasto
+      const summary = await ctx.call('GET', `/api/customers/${custId}/summary`, { token });
+      assert.equal(summary.status, 200);
+      assert.equal(summary.json.stats.orderCount, 1);
+      assert.ok(summary.json.stats.totalSpent > 0);
+
+      // 4. DRE gerencial e exportacao CSV
+      const dre = await ctx.call('GET', '/api/reports/dre', { token });
+      assert.equal(dre.status, 200);
+      assert.ok(dre.json.dre.receitaLiquida > 0);
+      assert.ok(Array.isArray(dre.json.ranking.topByRevenue));
+      assert.ok(dre.json.ranking.topByRevenue.length >= 1);
+
+      const csv = await ctx.call('GET', '/api/reports/financial.csv', { token });
+      assert.equal(csv.status, 200);
+      assert.match(csv.text, /Data;Tipo;Classificacao;Status;Descricao;Valor/);
+
+      // 5. Estorno de venda presencial devolve estoque e cancela pedido
+      const cancelRes = await ctx.call('POST', `/api/orders/${orderId}/cancel`, {
+        token,
+        body: { reason: 'Teste estorno' },
+      });
+      assert.equal(cancelRes.status, 200);
+      assert.equal(cancelRes.json.order.status, 'CANCELADO');
+      const prodAfter = (await ctx.call('GET', '/api/products', { token })).json.products.find((p) => p.id === prod.id);
+      assert.equal(Number(prodAfter.stock_qty), stockBefore);
+    } finally {
+      await ctx.close();
+    }
+  });
+});

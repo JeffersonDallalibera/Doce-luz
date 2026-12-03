@@ -330,6 +330,7 @@ export async function renderWhatsAppView(ctx) {
   if (!main) return;
 
   let config = { mode: 'simulated', allowedGroupJid: '', webhookPath: '/api/webhooks/whatsapp' };
+  let connStatus = null;
   let sellers = [];
   let messages = [];
   let simLastReply = '';
@@ -337,12 +338,14 @@ export async function renderWhatsAppView(ctx) {
   async function loadAndPaint() {
     main.innerHTML = `<div class="card"><p>[INFO] Carregando Central WhatsApp...</p></div>`;
     try {
-      const [cfgRes, selRes, msgRes] = await Promise.all([
+      const [cfgRes, statusRes, selRes, msgRes] = await Promise.all([
         api.getWhatsAppConfig(),
+        api.getWhatsAppStatus().catch(() => ({ status: null })),
         api.getWhatsAppSellers(),
         api.getWhatsAppMessages({ limit: 40 }),
       ]);
       config = cfgRes || config;
+      connStatus = statusRes?.status || null;
       sellers = Array.isArray(selRes?.sellers) ? selRes.sellers : [];
       messages = Array.isArray(msgRes?.messages) ? msgRes.messages : [];
       paint();
@@ -504,12 +507,24 @@ export async function renderWhatsAppView(ctx) {
           <div>
             <strong>Modo Ativo:</strong> <span class="badge badge-warning">${escapeHtml(String(config.mode || 'simulated').toUpperCase())}</span>
             ${
+              connStatus
+                ? `<span class="badge ${connStatus.connected ? 'badge-income' : 'badge-expense'}" style="margin-left:0.4rem;">[${connStatus.connected ? 'CONECTADO' : escapeHtml(String(connStatus.state || 'DESCONECTADO').toUpperCase())}]</span>`
+                : ''
+            }
+            ${
               config.allowedGroupJid
                 ? `<span style="margin-left:0.5rem;">Grupo autorizado: <code>${escapeHtml(config.allowedGroupJid)}</code></span>`
                 : '<span style="margin-left:0.5rem;" class="text-muted-sm">Nenhum grupo restrito configurado.</span>'
             }
           </div>
-          <div class="text-muted-sm">Webhook: <code>${escapeHtml(config.webhookPath || '/api/webhooks/whatsapp')}</code></div>
+          <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+            ${
+              config.mode === 'evolution' && !connStatus?.connected
+                ? `<button type="button" id="btn-wa-qrcode" class="btn btn-primary btn-sm">Conectar WhatsApp (QR Code)</button>`
+                : ''
+            }
+            <span class="text-muted-sm">Webhook: <code>${escapeHtml(config.webhookPath || '/api/webhooks/whatsapp')}</code></span>
+          </div>
         </div>
       </div>
 
@@ -557,6 +572,34 @@ export async function renderWhatsAppView(ctx) {
 
     qs('#btn-new-wa-seller', main)?.addEventListener('click', () => openSellerModal(null));
     qs('#btn-wa-refresh', main)?.addEventListener('click', loadAndPaint);
+    qs('#btn-wa-qrcode', main)?.addEventListener('click', async () => {
+      openModal('Conectar WhatsApp (QR Code)', '<p>[INFO] Solicitando QR Code a Evolution API...</p>', async (container) => {
+        try {
+          const res = await api.getWhatsAppQrCode();
+          const qr = res?.qr || {};
+          if (qr.base64) {
+            container.innerHTML = `
+              <div style="text-align:center;">
+                <p style="margin-top:0;">Abra o WhatsApp no celular da loja &gt; <strong>Dispositivos conectados</strong> &gt; <strong>Conectar dispositivo</strong> e escaneie o codigo abaixo:</p>
+                <img src="${escapeHtml(qr.base64)}" alt="QR Code WhatsApp" style="max-width:260px;width:100%;border-radius:12px;border:1px solid var(--border-color);padding:8px;background:#fff;">
+                ${qr.pairingCode ? `<p style="margin-top:0.75rem;">Codigo de pareamento: <code>${escapeHtml(qr.pairingCode)}</code></p>` : ''}
+                <div style="margin-top:1rem;">
+                  <button type="button" id="btn-wa-qr-done" class="btn btn-primary">Ja escaneei — Atualizar Status</button>
+                </div>
+              </div>
+            `;
+            qs('#btn-wa-qr-done', container)?.addEventListener('click', () => {
+              closeModal();
+              loadAndPaint();
+            });
+          } else {
+            container.innerHTML = `<div class="alert-banner">A instancia ja pode estar conectada ou reiniciando. Clique em Atualizar para verificar.</div>`;
+          }
+        } catch (err) {
+          container.innerHTML = `<div class="alert-banner alert-error">[ERRO] ${escapeHtml(err.message)}</div>`;
+        }
+      });
+    });
 
     qsa('[data-wa-sample]', main).forEach((btn) => {
       btn.addEventListener('click', () => {

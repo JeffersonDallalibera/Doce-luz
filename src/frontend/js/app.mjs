@@ -1224,6 +1224,11 @@ function paintFinancialView() {
                       ? `<button type="button" class="btn btn-success btn-sm" data-pay-entry="${escapeHtml(item.id)}">Confirmar Pagamento</button>`
                       : ''
                   }
+                  ${
+                    item.order_id && item.entry_type === 'ENTRADA' && item.status !== 'CANCELADO'
+                      ? `<button type="button" class="btn btn-outline btn-sm" data-cancel-order="${escapeHtml(item.order_id)}">Estornar Venda</button>`
+                      : ''
+                  }
                   <button type="button" class="btn btn-secondary btn-sm" data-edit-entry="${escapeHtml(item.id)}">Editar</button>
                   <button type="button" class="btn btn-danger btn-sm" data-del-entry="${escapeHtml(item.id)}">Excluir</button>
                 </div>
@@ -1278,6 +1283,11 @@ function paintFinancialView() {
                             ? `<button type="button" class="btn btn-success btn-sm" data-pay-entry="${escapeHtml(item.id)}">Confirmar Pagamento</button>`
                             : ''
                         }
+                        ${
+                          item.order_id && item.entry_type === 'ENTRADA' && item.status !== 'CANCELADO'
+                            ? `<button type="button" class="btn btn-outline btn-sm" data-cancel-order="${escapeHtml(item.order_id)}">Estornar Venda</button>`
+                            : ''
+                        }
                         <button type="button" class="btn btn-secondary btn-sm" data-edit-entry="${escapeHtml(item.id)}">Editar</button>
                         <button type="button" class="btn btn-danger btn-sm" data-del-entry="${escapeHtml(item.id)}">Excluir</button>
                       </div>
@@ -1298,6 +1308,8 @@ function paintFinancialView() {
         <p>Gestao completa de faturamento, custos fixos/variaveis, entradas, saidas e vendas rapidas.</p>
       </div>
       <div class="page-actions">
+        <button type="button" id="fin-btn-dre" class="btn btn-secondary">DRE &amp; Ranking</button>
+        <button type="button" id="fin-btn-csv" class="btn btn-outline">Exportar CSV</button>
         <button type="button" id="fin-btn-new-order" class="btn btn-primary">+ Nova Venda / Pedido</button>
         <button type="button" id="fin-btn-new-entry" class="btn btn-outline">+ Novo Lancamento</button>
       </div>
@@ -1386,6 +1398,99 @@ function paintFinancialView() {
 
   qs('#fin-btn-new-order', main)?.addEventListener('click', () => {
     openQuickOrderModal(() => renderFinancialView());
+  });
+
+  qs('#fin-btn-csv', main)?.addEventListener('click', async () => {
+    try {
+      const f = state.financialFilters;
+      const csv = await api.fetchFinancialCsv({ from: f.from, to: f.to, status: f.status });
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `financeiro-doce-luz-${f.from || 'inicio'}-${f.to || 'fim'}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Planilha CSV exportada com sucesso!', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  qs('#fin-btn-dre', main)?.addEventListener('click', () => {
+    const f = state.financialFilters;
+    openModal('DRE Gerencial & Ranking de Produtos', '<p>[INFO] Calculando DRE do periodo...</p>', async (container) => {
+      try {
+        const res = await api.getDreReport({ from: f.from, to: f.to });
+        const d = res?.dre || {};
+        const topRev = res?.ranking?.topByRevenue || [];
+        const stale = res?.ranking?.staleProducts || [];
+        container.innerHTML = `
+          <div class="form-grid">
+            <div class="card" style="background:var(--bg-subtle);padding:0.9rem;">
+              <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.5rem;">
+                Periodo: <strong>${escapeHtml(formatDateBR(f.from))}</strong> ate <strong>${escapeHtml(formatDateBR(f.to))}</strong> (${escapeHtml(String(d.totalPedidos || 0))} pedidos)
+              </div>
+              <div class="checkout-line"><span>Receita Liquida (Faturamento Pago)</span><strong class="text-income">${escapeHtml(formatCurrency(d.receitaLiquida))}</strong></div>
+              <div class="checkout-line"><span>(-) CMV / Custos Variaveis</span><strong class="text-expense">-${escapeHtml(formatCurrency(d.cmv))}</strong></div>
+              <div class="checkout-line"><span>(=) Lucro Bruto (${escapeHtml(formatPercent(d.margemBrutaPct))})</span><strong>${escapeHtml(formatCurrency(d.lucroBruto))}</strong></div>
+              <div class="checkout-line"><span>(-) Custos Fixos</span><span class="text-expense">-${escapeHtml(formatCurrency(d.custosFixos))}</span></div>
+              <div class="checkout-line"><span>(-) Despesas Operacionais</span><span class="text-expense">-${escapeHtml(formatCurrency(d.despesasOperacionais))}</span></div>
+              <div class="checkout-total-row">
+                <span>(=) Resultado Liquido (${escapeHtml(formatPercent(d.margemLiquidaPct))})</span>
+                <strong class="${Number(d.resultadoLiquido) >= 0 ? 'text-income' : 'text-expense'}">${escapeHtml(formatCurrency(d.resultadoLiquido))}</strong>
+              </div>
+              <div style="margin-top:0.5rem;font-size:0.8rem;color:var(--text-muted);">
+                Pendente a Receber: ${escapeHtml(formatCurrency(d.pendenteReceber))} | Pendente a Pagar: ${escapeHtml(formatCurrency(d.pendentePagar))}
+              </div>
+            </div>
+
+            <div>
+              <h3 style="margin:0 0 0.45rem;font-size:0.96rem;">Top Produtos (Receita &amp; Lucro)</h3>
+              ${
+                topRev.length === 0
+                  ? '<p class="text-muted-sm">Nenhuma venda registrada neste periodo.</p>'
+                  : topRev
+                      .map(
+                        (p) => `
+                    <div class="checkout-line">
+                      <div><strong>${escapeHtml(p.name)}</strong><div class="text-muted-sm">${escapeHtml(String(p.qty))} un | Lucro: ${escapeHtml(formatCurrency(p.profit))} (${escapeHtml(formatPercent(p.margin_pct))})</div></div>
+                      <strong>${escapeHtml(formatCurrency(p.revenue))}</strong>
+                    </div>`
+                      )
+                      .join('')
+              }
+            </div>
+
+            ${
+              stale.length > 0
+                ? `<div>
+                    <h3 style="margin:0 0 0.35rem;font-size:0.92rem;">Produtos sem venda no periodo (${stale.length})</h3>
+                    <p class="text-muted-sm" style="margin:0;">${stale.map((p) => escapeHtml(p.name)).join(' | ')}</p>
+                  </div>`
+                : ''
+            }
+          </div>
+        `;
+      } catch (err) {
+        container.innerHTML = `<div class="alert-banner alert-error">[ERRO] ${escapeHtml(err.message)}</div>`;
+      }
+    });
+  });
+
+  qsa('[data-cancel-order]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const orderId = btn.getAttribute('data-cancel-order');
+      openConfirmDeleteModal({
+        title: 'Estornar Venda / Pedido',
+        description: 'Esta acao cancela o pedido, devolve os itens ao estoque e cancela os lancamentos financeiros vinculados (receita e CMV). Deseja confirmar?',
+        onConfirm: async () => {
+          await api.cancelOrder(orderId, { reason: 'Estorno via painel financeiro' });
+          showToast('Venda estornada e estoque devolvido com sucesso!', 'success');
+          renderFinancialView();
+        },
+      });
+    });
   });
 
   qsa('[data-pay-entry]', main).forEach((btn) => {
@@ -2330,6 +2435,7 @@ function paintCustomersView() {
                 </div>
                 <div class="item-card-actions">
                   ${renderWaButton({ phone: c.phone, message: mensagemSaudacao(c.name) })}
+                  <button type="button" class="btn btn-outline btn-sm" data-history-cust="${escapeHtml(c.id)}">Historico</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-edit-cust="${escapeHtml(c.id)}">Editar</button>
                   <button type="button" class="btn btn-danger btn-sm" data-del-cust="${escapeHtml(c.id)}">Excluir</button>
                 </div>
@@ -2371,6 +2477,7 @@ function paintCustomersView() {
                     <td class="text-right">
                       <div class="table-actions">
                         ${renderWaButton({ phone: c.phone, message: mensagemSaudacao(c.name) })}
+                        <button type="button" class="btn btn-outline btn-sm" data-history-cust="${escapeHtml(c.id)}">Historico</button>
                         <button type="button" class="btn btn-secondary btn-sm" data-edit-cust="${escapeHtml(c.id)}">Editar</button>
                         <button type="button" class="btn btn-danger btn-sm" data-del-cust="${escapeHtml(c.id)}">Excluir</button>
                       </div>
@@ -2432,6 +2539,57 @@ function paintCustomersView() {
 
   qs('#btn-new-customer', main)?.addEventListener('click', () => {
     openCustomerModal(null);
+  });
+
+  qsa('[data-history-cust]', main).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-history-cust');
+      openModal('Ficha 360 do Cliente', '<p>[INFO] Carregando historico de compras...</p>', async (container) => {
+        try {
+          const res = await api.getCustomerSummary(id);
+          const cust = res?.customer || {};
+          const st = res?.stats || {};
+          const orders = res?.orders || [];
+          container.innerHTML = `
+            <div class="form-grid">
+              <div class="card" style="background:var(--bg-subtle);padding:0.9rem;">
+                <strong style="font-size:1.05rem;">${escapeHtml(cust.name || 'Cliente')}</strong>
+                <div class="text-muted-sm">${escapeHtml(cust.phone || 'Sem telefone')} | ${escapeHtml(cust.email || 'Sem e-mail')}</div>
+                <div class="item-card-grid" style="margin-top:0.65rem;">
+                  <div><strong>Total Gasto (LTV):</strong> ${escapeHtml(formatCurrency(st.totalSpent))}</div>
+                  <div><strong>Ticket Medio:</strong> ${escapeHtml(formatCurrency(st.avgTicket))}</div>
+                  <div><strong>Pedidos:</strong> ${escapeHtml(String(st.orderCount || 0))}</div>
+                  <div><strong>Pendente:</strong> ${escapeHtml(formatCurrency(st.pendingAmount))}</div>
+                </div>
+              </div>
+              <div>
+                <h3 style="margin:0 0 0.45rem;font-size:0.95rem;">Historico de Pedidos (${orders.length})</h3>
+                ${
+                  orders.length === 0
+                    ? '<p class="text-muted-sm">Nenhuma compra registrada para este cliente.</p>'
+                    : orders
+                        .slice(0, 15)
+                        .map(
+                          (o) => `
+                      <div class="checkout-line">
+                        <div>
+                          <strong>${escapeHtml(o.order_number)}</strong>
+                          <span class="badge ${o.status === 'PAGO' ? 'badge-income' : o.status === 'CANCELADO' ? 'badge-neutral' : 'badge-warning'}" style="margin-left:0.3rem;">[${escapeHtml(o.status)}]</span>
+                          <div class="text-muted-sm">${escapeHtml(formatDateBR(o.occurred_at || o.created_at))} | ${escapeHtml(formatPaymentMethodLabel(o.payment_method))}</div>
+                        </div>
+                        <strong>${escapeHtml(formatCurrency(o.total_amount))}</strong>
+                      </div>`
+                        )
+                        .join('')
+                }
+              </div>
+            </div>
+          `;
+        } catch (err) {
+          container.innerHTML = `<div class="alert-banner alert-error">[ERRO] ${escapeHtml(err.message)}</div>`;
+        }
+      });
+    });
   });
 
   qsa('[data-edit-cust]', main).forEach((btn) => {

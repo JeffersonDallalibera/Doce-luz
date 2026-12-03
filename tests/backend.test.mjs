@@ -660,7 +660,23 @@ describe('[BACKEND] Estoque Dinamico e Integracao WhatsApp (Evolution Grupos + S
     });
     assert.equal(seller.status, 201);
 
-    // 1. Conversa solta no grupo e ignorada silenciosamente
+    // 1. Mensagem privada (fora do grupo) e outro grupo sao ignoradas silenciosamente sem enviar resposta
+    const repliesBefore = sentReplies.length;
+    const privateMsg = await ctx.call('POST', '/api/webhooks/whatsapp', {
+      headers: WA_HEADERS,
+      body: {
+        event: 'messages.upsert',
+        data: {
+          key: { id: 'msg-dm-1', remoteJid: '5549988887777@s.whatsapp.net', fromMe: false },
+          message: { conversation: 'Oi, tudo bem? Quero ver velas' },
+        },
+      },
+    });
+    assert.equal(privateMsg.status, 200);
+    assert.equal(privateMsg.json.processed[0].status, 'IGNORADA');
+    assert.equal(sentReplies.length, repliesBefore);
+
+    // 2. Conversa solta no grupo e ignorada silenciosamente
     const chatter = await ctx.call('POST', '/api/webhooks/whatsapp', { headers: WA_HEADERS,
       body: {
         event: 'messages.upsert',
